@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+- fix: **a mode-override restart skips the `stale-load-path` guard.** `restart_session` with `mode: headless|interactive` now gets past `stale-load-path`: a mode change is a genuine difference even when no plugin-cache or launcher copy is newer than the session, so a live tab whose task reads `mode: headless` can be converted to a headless worker in place instead of being refused. A **carried** restart keeps the guard — it still refuses a restart that would reload identical code. Change set: `pkg/restart.go`, `pkg/restart_test.go`, `CHANGELOG.md`.
+
 ## v0.85.1
 
 - fix: **the merged `/api/1.0/openable` payload no longer lists every row twice.** With one tick per family, each tick classifies the other families' rows as `foreign-vault`; concatenating the ticks listed every row once per family and stamped half of them unreachable. `NewMultiOpenableHandler` now drops a source's `foreign-vault` rows, because the tick that owns the row reports it with its real verdict. Measured on the live daemon after the cutover: 226 rows, 113 of them `foreign-vault`. Change set: `pkg/handler/openable.go`, `pkg/handler/openable_test.go`, `pkg/openable.go`, `pkg/flagged_tick.go`, `CHANGELOG.md`.

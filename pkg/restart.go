@@ -214,7 +214,12 @@ func (s *RosterToolServer) planRestart(
 				"nor a manager/human session",
 		)
 	}
-	if s.restartLoadPathStale(ctx, row, cwd) {
+	// A mode override is a genuine difference even when nothing on disk changed: the
+	// session comes back as a headless child instead of a tab (or the reverse), so the
+	// stale-load-path guard — which asks "would a restart reload identical code and buy
+	// nothing?" — does not apply. A CARRIED restart keeps the mode, so for it the guard
+	// still stands: nothing new to load, nothing to do.
+	if modeSource != RestartModeSourceOverride && s.restartLoadPathStale(ctx, row, cwd) {
 		return restartPlan{}, restartRefusal(
 			ctx, RestartRefusalStaleLoadPath, sessionID,
 			"nothing would load differently: no load-path copy, MCP config or launcher script is newer "+
@@ -573,6 +578,11 @@ func resolveRestartMode(
 // buys nothing, so it is refused rather than performed. An unparseable start
 // time returns false — the guard fails open only when it cannot prove the
 // session is current, never on a guess.
+//
+// ⚠️ It is consulted for a CARRIED restart only. A mode override is skipped by the
+// caller (planRestart) before this is called: the session comes back in a different
+// mode, which is a genuine change even when every load-path candidate is older than
+// the session's start — the "nothing would load differently" premise is false there.
 func (s *RosterToolServer) restartLoadPathStale(
 	ctx context.Context,
 	row *LedgerRow,
