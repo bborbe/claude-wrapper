@@ -237,15 +237,31 @@ func (w *ParkWake) resolveManager(ctx context.Context, parkedSessionID string) (
 	// The manager that MUST answer the park is the wake target. Waking the spawner
 	// is what let it answer, and the answer path now refuses it, so an unresolved
 	// tier falls back to the spawner below rather than waking the wrong session.
+	//
+	// ⚠️ A `fleet` answer is the resolver's FALLBACK, not a measurement of ownership: it
+	// means no task row names the worker (`worker not in meta`). When the roster records a
+	// spawner, that spawner owns the park and the fleet session is the wrong tier — measured
+	// 2026-12-04 on worker `bd67ad5c`, whose spawn named a vault and a label but no task, so
+	// its row gained `claude_session_id` only 16 minutes later and the fleet answer won
+	// before the roster was ever consulted. The fleet session is therefore held and returned
+	// only when the roster records no parent.
+	fleetFallback := ""
 	if w.ExpectedTier != nil {
 		tier, readFailure := w.ExpectedTier.Resolve(ctx, parkedSessionID, parkedSessionID)
 		if readFailure == "" && tier.Expected != "" {
-			return tier.Expected, "", nil
+			if tier.Tier != ManagerKindFleet {
+				return tier.Expected, "", nil
+			}
+			fleetFallback = tier.Expected
 		}
 	}
 	if w.Roster == nil {
 		// No roster at all is "cannot say", not "no manager": a manager may
-		// exist and this waker simply has no way to look.
+		// exist and this waker simply has no way to look. The resolver's fleet
+		// answer is the only one available, so it stands.
+		if fleetFallback != "" {
+			return fleetFallback, "", nil
+		}
 		return "", ParkWakeUnrecorded, nil
 	}
 	rows, err := w.Roster.List(ctx)
@@ -268,7 +284,11 @@ func (w *ParkWake) resolveManager(ctx context.Context, parkedSessionID string) (
 	}
 	if parent == nil {
 		// A present row with no parent is genuinely parentless — nobody to wake,
-		// and that is a measurement rather than a gap.
+		// and that is a measurement rather than a gap. The resolver's fleet answer
+		// is then the correct tier.
+		if fleetFallback != "" {
+			return fleetFallback, "", nil
+		}
 		return "", ParkWakeNoManager, nil
 	}
 	if *parent == ParentSessionUnrecorded {
@@ -276,6 +296,9 @@ func (w *ParkWake) resolveManager(ctx context.Context, parkedSessionID string) (
 		// That is not "no manager" — one may well exist — it is "cannot say",
 		// and folding it into no-manager is what hid this defect behind a 100 %
 		// share.
+		if fleetFallback != "" {
+			return fleetFallback, "", nil
+		}
 		return "", ParkWakeUnrecorded, nil
 	}
 	if *parent == parkedSessionID {
