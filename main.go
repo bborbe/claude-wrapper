@@ -1818,6 +1818,10 @@ func newFlaggedTick(
 		CacheDir: stateDir,
 		Now:      now,
 		Interval: interval,
+		// A probe can switch the transient retry off for one row, so the
+		// broken-count path fires on its first failure instead of passing on
+		// absence. Empty in normal operation.
+		OpenRetryDisabled: pkg.ParseOpenRetryDisabled(os.Getenv(pkg.OpenRetryDisabledEnv)),
 	}
 	if nudger, ok := reopener.(pkg.FlaggedIdleNudger); ok {
 		tick.Idle = nudger

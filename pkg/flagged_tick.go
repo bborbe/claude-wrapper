@@ -159,6 +159,11 @@ const (
 	// reasonSpawnNotLanded marks a spawn whose child exited inside the 10-min
 	// window without writing the row's claude_session_id. It is retried once.
 	reasonSpawnNotLanded = "spawn-not-landed"
+	// reasonTransientRetry marks an open that failed for a reason that clears on
+	// its own — a terminal not up yet, the attention store unreachable. The row
+	// is retried on the next tick, up to transientOpenRetryLimit attempts, and
+	// only then named in the broken count.
+	reasonTransientRetry = "transient-retry"
 	reasonRowBudget      = "row budget"
 	reasonCapsRefused    = "caps refused"
 	reasonRateRefused    = "rate refused"
@@ -192,6 +197,11 @@ const (
 	// It is a SKIP, not a refusal: the row is not defective, it is waiting, and a
 	// `# Progress` write clears it on the next tick.
 	reasonProgressStalled = "progress-stalled"
+	// reasonStallResume names the one stall-free resume a row gets when its
+	// session ended without an exit record. It is a log token, never a hold: the
+	// row is opened, not skipped, so the clock it inherited across a restart
+	// cannot suppress the resume the restart made necessary.
+	reasonStallResume = "stall-resume"
 )
 
 // FlaggedTickResult is one tick's outcome, and the whole of what it logs.
@@ -538,6 +548,21 @@ type FlaggedTick struct {
 	// tick inside the 90-min window would retry the same failed spawn again.
 	// Guarded by openedMutex.
 	spawnNotLandedRetried map[string]bool
+	// openRetries counts, per row key, consecutive transient open failures. It
+	// is what bounds the retry: a row is tried again on later ticks until the
+	// count reaches transientOpenRetryLimit, then named in the broken count.
+	// Guarded by openedMutex.
+	openRetries map[string]int
+	// OpenRetryDisabled names the row keys whose transient retry is switched off.
+	// Empty is the daemon's normal state; the probe that measures the broken-count
+	// path sets one key so that path fires on its first failure.
+	OpenRetryDisabled map[string]bool
+	// stallResumeMutex guards stallResumed.
+	stallResumeMutex sync.Mutex
+	// stallResumed records, per session id, that the one stall-free resume for a
+	// session that ended without an exit record has been spent. Guarded by
+	// stallResumeMutex.
+	stallResumed map[string]bool
 
 	// skippedMutex guards skipped.
 	skippedMutex sync.Mutex
@@ -1083,7 +1108,7 @@ func (t *FlaggedTick) classify(
 	// caps/rate, must not burn its one retry without a spawn.
 	retryNotLanded := t.spawnNotLandedDue(ctx, row)
 	if retryNotLanded {
-		t.logf("flagged-tick: spawn-not-landed row=%s — retrying once", row.Name)
+		t.logf("flagged-tick: %s row=%s — retrying once", reasonSpawnNotLanded, row.Name)
 	}
 	verdict := t.classifyLiveness(ctx, row, dead, childLive, childErr, now)
 	if reason, refused, skipped := decision(row, recent, verdict, now, fresh, retryNotLanded, admitStaleSpawn); refused || skipped {
@@ -1104,7 +1129,7 @@ func (t *FlaggedTick) classify(
 	// row whose closer already names what it waits on. A row reaches here when the
 	// park gate did not hold it — no session id, no closer, no `⏰ Ends:`, or a
 	// declared park whose observable has been satisfied.
-	if reason, held := t.progressStalledHold(ctx, row, now, readOnly); held {
+	if reason, held := t.progressStalledHold(ctx, row, now, readOnly, dead); held {
 		return reason, rowSkipped, false
 	}
 	return "", rowEligible, retryNotLanded
@@ -1138,6 +1163,7 @@ func (t *FlaggedTick) progressStalledHold(
 	row FlaggedRow,
 	now time.Time,
 	readOnly bool,
+	dead map[string]struct{},
 ) (string, bool) {
 	if row.Kind != "task" {
 		return "", false
@@ -1146,6 +1172,23 @@ func (t *FlaggedTick) progressStalledHold(
 		return "", false
 	}
 	if sweepgate.OpenBoxCount(row.Met) < 1 {
+		return "", false
+	}
+	// A session that ended WITHOUT an exit record — a reboot, a crash, a killed
+	// child — is not evidence that the row is doing nothing: it is evidence that
+	// the thing that was doing the work was destroyed. Such a row is given one
+	// stall-free resume first, so the clock it inherited across the restart cannot
+	// hold it before it has had the chance to run again.
+	//
+	// A read-only caller (the GET endpoint) must not spend that allowance: it
+	// reports the verdict the tick would reach and leaves the allowance intact.
+	if t.stallResumeDue(row.SessionID, dead) {
+		if readOnly {
+			return "", false
+		}
+		t.rememberStallResume(row.SessionID)
+		t.logf("flagged-tick: %s row=%s — session ended without an exit record, allowing one resume",
+			reasonStallResume, row.Name)
 		return "", false
 	}
 	// The signal is the progress hash PLUS the checkbox reading: ticking a box is
@@ -1165,6 +1208,43 @@ func (t *FlaggedTick) progressStalledHold(
 	}
 	t.escalateStall(ctx, row)
 	return reasonProgressStalled, true
+}
+
+// stallResumeDue reports whether the row's session ended without an exit record
+// and has not yet been given its one stall-free resume.
+//
+// `dead` is the set of sessions the LEDGER reports as ended — which is exactly
+// the set that carries an exit record. A session that is not in it and is not
+// live was destroyed rather than stopped: a reboot, a crash, a killed child. Such
+// a session must not be held by a stall clock it inherited, so it is allowed one
+// resume first.
+//
+// The allowance is per session id, so a row that is resumed and then genuinely
+// stalls is held on its next session — the fix cannot be used to suppress the
+// gate forever.
+func (t *FlaggedTick) stallResumeDue(sessionID string, dead map[string]struct{}) bool {
+	if sessionID == "" {
+		return false
+	}
+	if _, ended := dead[sessionID]; ended {
+		return false
+	}
+	t.stallResumeMutex.Lock()
+	defer t.stallResumeMutex.Unlock()
+	return !t.stallResumed[sessionID]
+}
+
+// rememberStallResume records that the session's one stall-free resume is spent.
+func (t *FlaggedTick) rememberStallResume(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	t.stallResumeMutex.Lock()
+	defer t.stallResumeMutex.Unlock()
+	if t.stallResumed == nil {
+		t.stallResumed = map[string]bool{}
+	}
+	t.stallResumed[sessionID] = true
 }
 
 // rowFreshness decides whether a row with no session should be opened fresh.
@@ -1450,9 +1530,9 @@ func (t *FlaggedTick) recordOpenVerdict(
 		result.Skipped = append(result.Skipped, row.Key()+": "+reasonAlreadyLive)
 		t.rememberSkipped(row, now)
 	case OpenBranchRefused:
-		result.Refused = append(result.Refused, row.Key()+": "+verdict.Reason+": "+verdict.Message)
+		t.recordOpenFailure(row, verdict.Reason, verdict.Message, result)
 	default:
-		result.Refused = append(result.Refused, row.Key()+": spawn failed: open returned branch "+verdict.Branch)
+		t.recordOpenFailure(row, "spawn failed", "open returned branch "+verdict.Branch, result)
 	}
 }
 
@@ -1467,7 +1547,7 @@ func (t *FlaggedTick) reopenPending(
 ) {
 	for i, row := range pending {
 		if err := t.Reopener.Reopen(ctx, row); err != nil {
-			result.Refused = append(result.Refused, row.Key()+": spawn failed: "+err.Error())
+			t.recordOpenFailure(row, "spawn failed", err.Error(), result)
 			continue
 		}
 		t.commitOpened(ctx, row, retry[i], now)
@@ -1488,6 +1568,10 @@ func (t *FlaggedTick) commitOpened(
 	if retryNotLanded {
 		t.rememberSpawnNotLanded(row)
 	}
+	// The open succeeded, so any transient-failure count this row carried is
+	// spent: the next failure starts a fresh episode instead of inheriting an
+	// old count and landing in the broken count early.
+	t.clearOpenRetry(row.Key())
 	if neverOpened(row) || neverOpenedManager(row) {
 		t.rememberOpened(row, now)
 	}

@@ -112,11 +112,11 @@ var _ = ginkgo.Describe("progress stall predicate", func() {
 			tick := &FlaggedTick{CacheDir: ginkgo.GinkgoT().TempDir()}
 			ctx := context.Background()
 
-			reason, held := tick.progressStalledHold(ctx, stalledRow, base, false)
+			reason, held := tick.progressStalledHold(ctx, stalledRow, base, false, map[string]struct{}{})
 			gomega.Expect(held).To(gomega.BeFalse())
 			gomega.Expect(reason).To(gomega.BeEmpty())
 
-			reason, held = tick.progressStalledHold(ctx, stalledRow, base.Add(31*time.Minute), false)
+			reason, held = tick.progressStalledHold(ctx, stalledRow, base.Add(31*time.Minute), false, map[string]struct{}{})
 			gomega.Expect(held).To(gomega.BeTrue())
 			gomega.Expect(reason).To(gomega.Equal(reasonProgressStalled))
 		})
@@ -131,7 +131,7 @@ var _ = ginkgo.Describe("progress stall predicate", func() {
 			tick := &FlaggedTick{CacheDir: dir}
 			row := stalledRow
 			row.Phase = "planning"
-			_, held := tick.progressStalledHold(context.Background(), row, base.Add(31*time.Minute), false)
+			_, held := tick.progressStalledHold(context.Background(), row, base.Add(31*time.Minute), false, map[string]struct{}{})
 			gomega.Expect(held).To(gomega.BeFalse())
 		})
 
@@ -142,7 +142,7 @@ var _ = ginkgo.Describe("progress stall predicate", func() {
 			tick := &FlaggedTick{CacheDir: dir}
 			row := stalledRow
 			row.Met = "3/3"
-			_, held := tick.progressStalledHold(context.Background(), row, base.Add(31*time.Minute), false)
+			_, held := tick.progressStalledHold(context.Background(), row, base.Add(31*time.Minute), false, map[string]struct{}{})
 			gomega.Expect(held).To(gomega.BeFalse())
 		})
 
@@ -154,7 +154,7 @@ var _ = ginkgo.Describe("progress stall predicate", func() {
 
 			tick := &FlaggedTick{CacheDir: dir}
 			_, held := tick.progressStalledHold(
-				context.Background(), goalRow, base.Add(31*time.Minute), false,
+				context.Background(), goalRow, base.Add(31*time.Minute), false, map[string]struct{}{},
 			)
 			gomega.Expect(held).To(gomega.BeFalse())
 		})

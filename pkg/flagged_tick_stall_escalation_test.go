@@ -53,7 +53,7 @@ var _ = ginkgo.Describe("flagged tick stall escalation", func() {
 		poster.requests = nil
 
 		// A read past the threshold reports the hold and posts nothing.
-		_, held := tick.progressStalledHold(ctx, row, base.Add(progressStallThreshold), true)
+		_, held := tick.progressStalledHold(ctx, row, base.Add(progressStallThreshold), true, map[string]struct{}{})
 		gomega.Expect(held).To(gomega.BeTrue())
 		gomega.Expect(poster.requests).To(gomega.BeEmpty())
 	})
@@ -64,12 +64,12 @@ var _ = ginkgo.Describe("flagged tick stall escalation", func() {
 		ctx := context.Background()
 
 		// First sight starts the clock and holds nothing.
-		_, held := tick.progressStalledHold(ctx, row, base, false)
+		_, held := tick.progressStalledHold(ctx, row, base, false, map[string]struct{}{})
 		gomega.Expect(held).To(gomega.BeFalse())
 		gomega.Expect(poster.requests).To(gomega.BeEmpty())
 
 		// Crossing the threshold posts the card.
-		_, held = tick.progressStalledHold(ctx, row, base.Add(progressStallThreshold), false)
+		_, held = tick.progressStalledHold(ctx, row, base.Add(progressStallThreshold), false, map[string]struct{}{})
 		gomega.Expect(held).To(gomega.BeTrue())
 		gomega.Expect(poster.requests).To(gomega.HaveLen(1))
 
@@ -77,7 +77,7 @@ var _ = ginkgo.Describe("flagged tick stall escalation", func() {
 		// assertion a per-tick poster fails: five more ticks, still one card.
 		for i := 1; i <= 5; i++ {
 			_, held = tick.progressStalledHold(
-				ctx, row, base.Add(progressStallThreshold+time.Duration(i)*time.Minute), false,
+				ctx, row, base.Add(progressStallThreshold+time.Duration(i)*time.Minute), false, map[string]struct{}{},
 			)
 			gomega.Expect(held).To(gomega.BeTrue())
 		}
@@ -278,6 +278,6 @@ func (l *countingLookup) ExistingCard(
 }
 
 func mustHold(tick *FlaggedTick, ctx context.Context, row FlaggedRow, now time.Time) bool {
-	_, held := tick.progressStalledHold(ctx, row, now, false)
+	_, held := tick.progressStalledHold(ctx, row, now, false, map[string]struct{}{})
 	return held
 }
