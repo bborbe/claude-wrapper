@@ -394,7 +394,7 @@ func main() {
 	parkedGate := newParkedGate(*f.stateDir, *f.attentionURL, now)
 	supervisor, ledger := newSupervisor(
 		ctx, *f.claudeBin, *f.listen, *f.attentionURL, store, decider, *f.permissionTimeout, now,
-		taskResolverFromFlag(*f.closeOnTerminalTaskDirs),
+		taskResolverFromFlag(*f.closeOnTerminalTaskDirs), *f.stateDir,
 	)
 	// Re-adoption runs before the listener opens, so a supervisor that connects the
 	// instant the port is up already sees the sessions that survived the restart.
@@ -475,6 +475,7 @@ func permissionTierGuard() pkg.PermissionTierGuard {
 	return pkg.PermissionTierGuard{
 		Scripts:              pkg.ExecScriptRunner{},
 		PermissionTierScript: expandHome(pkg.DefaultPermissionTierScript),
+		Recorder:             &pkg.FileRefusalRecorder{Path: pkg.TierRefusalRecordPath("")},
 	}
 }
 
@@ -496,6 +497,7 @@ func newSupervisor(
 	permissionTimeout time.Duration,
 	now libtime.CurrentDateTimeGetter,
 	taskResolver pkg.AnchoredTaskResolver,
+	stateDir string,
 ) (pkg.Supervisor, pkg.LedgerReader) {
 	ledger := pkg.NewLedgerClient(attentionURL, nil, now)
 	supervisor := pkg.NewSupervisorWithPolicy(
@@ -525,6 +527,12 @@ func newSupervisor(
 			pkg.NewSessionRegistry(""),
 			pkg.NewHeartbeatClient(attentionURL, nil),
 		)),
+		// The timeout denial names its cause from the record: the wake ledger's result
+		// token and any operator-tier refusal recorded against the park.
+		pkg.WithParkCauseReader(&pkg.FileParkCauseReader{
+			WakePath:    pkg.ParkWakeRecordPath(stateDir),
+			RefusalPath: pkg.TierRefusalRecordPath(stateDir),
+		}),
 	)
 	// Installed HERE, before any child can be spawned or adopted: the recorder is
 	// copied into each child at construction, so installing it later would leave
@@ -1172,6 +1180,10 @@ func newRosterServer(
 		// spawn from a session whose probe reads non-OK (its parks would die).
 		Scripts: pkg.ExecScriptRunner{}, AnswerPathScript: openPaths.answerPath,
 		PermissionTierScript: expandHome(pkg.DefaultPermissionTierScript),
+		// Persist an operator-tier refusal against the park it refused, so the timeout
+		// denial can name its cause rather than returning one sentence for a refused
+		// park and one that reached nobody.
+		TierRefusalRecorder: &pkg.FileRefusalRecorder{Path: pkg.TierRefusalRecordPath("")},
 		// The expected manager tier for a worker's park: answer_permission records
 		// which tier must answer and whether the caller is it (observation, not a
 		// gate — see RosterToolServer.AnswerTierScript).

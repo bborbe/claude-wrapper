@@ -271,7 +271,7 @@ var _ = ginkgo.Describe("durable session endpoints", func() {
 		// The adopted deny carries the same text an un-restarted park's timeout
 		// writes, so the child cannot tell the two paths apart.
 		gomega.Expect(pendingAnswer(successor, requestID).Answer.Message).
-			To(gomega.Equal(timeoutDenialMessage("Write", 10*time.Minute)))
+			To(gomega.Equal(timeoutDenialMessage("Write", 10*time.Minute, ParkCause{})))
 		gomega.Eventually(func() bool { return settled(id) }, "1s").Should(gomega.BeTrue())
 	})
 

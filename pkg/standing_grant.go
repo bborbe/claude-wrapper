@@ -206,7 +206,14 @@ func standingGrantAllows(
 	if !ok {
 		return nil, false
 	}
-	if guard.Refusal(ctx, &question) != "" {
+	// ⚠️ The recorder is dropped on THIS path deliberately. A standing grant is
+	// re-classified at the park site, where no manager has been asked anything — writing
+	// a refusal record here would make the timeout denial tell the worker "your manager
+	// was refused" when no manager was ever involved, and because a refusal outranks the
+	// wake line it would also mask a `send-failed` / `no-manager` wake. Only the answer
+	// path (RefuseSettledAnswer) records a refusal.
+	guard.Recorder = nil
+	if guard.Refusal(ctx, &question, "") != "" {
 		return nil, false
 	}
 	return grant, true

@@ -23,3 +23,15 @@ func WithLiveness(liveness Liveness) SupervisorOption {
 		s.liveness = liveness
 	}
 }
+
+// WithParkCauseReader gives the supervisor a reader for what the record says
+// happened to a park, so a timeout denial names its cause instead of returning
+// one sentence for two different failures.
+//
+// Omitted, the denial keeps its original wording: the cause is a measurement, and
+// a daemon without the ledger still denies correctly.
+func WithParkCauseReader(reader ParkCauseReader) SupervisorOption {
+	return func(s *supervisor) {
+		s.parkCauses = reader
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // PermissionTierGuard classifies a parked prompt's permission tier through
@@ -47,6 +48,10 @@ type PermissionTierGuard struct {
 	// PermissionTierScript is claude-supervisor's permission-tier.py
 	// (DefaultPermissionTierScript).
 	PermissionTierScript string
+	// Recorder persists an operator-tier refusal against the park it refused, so the
+	// timeout denial can name its cause. Nil records nothing — the refusal text is
+	// still returned, so a guard without a recorder behaves exactly as before.
+	Recorder RefusalRecorder
 }
 
 // RefuseSettledAnswer returns a non-empty refusal when the answer a caller is
@@ -96,7 +101,7 @@ func RefuseSettledAnswer(
 	if kind != AnswerKindPermission {
 		return ""
 	}
-	return guard.Refusal(ctx, question)
+	return guard.Refusal(ctx, question, sessionID)
 }
 
 // Refusal runs the probe for a parked permission prompt and returns its refusal
@@ -104,6 +109,7 @@ func RefuseSettledAnswer(
 func (g PermissionTierGuard) Refusal(
 	ctx context.Context,
 	question *Question,
+	sessionID string,
 ) string {
 	if question == nil {
 		// No park to classify: there is no operator-tier gate here, and the answer
@@ -145,6 +151,7 @@ func (g PermissionTierGuard) Refusal(
 	}
 	var out struct {
 		Tier   string `json:"tier"`
+		Form   string `json:"form"`
 		Reason string `json:"reason"`
 	}
 	if err := json.Unmarshal([]byte(result.Stdout), &out); err != nil {
@@ -159,6 +166,21 @@ func (g PermissionTierGuard) Refusal(
 		reason := strings.TrimSpace(out.Reason)
 		if reason == "" {
 			reason = "tier " + out.Tier
+		}
+		// The refusal is written against the park before it is returned: the caller
+		// only ever hands the text back to a manager, so without this the refusal
+		// leaves no record and the timeout denial cannot tell a refused park from
+		// one that reached nobody.
+		if g.Recorder != nil {
+			_ = g.Recorder.RecordRefusal(ctx, RefusalRecord{
+				TS:        time.Now(),
+				GateID:    question.RequestID,
+				SessionID: sessionID,
+				Tool:      tool,
+				Tier:      out.Tier,
+				Form:      out.Form,
+				Reason:    reason,
+			})
 		}
 		return fmt.Sprintf(
 			"operator-tier gate (%s) — a manager must not settle it; it stays on the attention board for the operator",
@@ -177,6 +199,7 @@ func (s *RosterToolServer) tierGuard() PermissionTierGuard {
 	return PermissionTierGuard{
 		Scripts:              s.Scripts,
 		PermissionTierScript: s.PermissionTierScript,
+		Recorder:             s.TierRefusalRecorder,
 	}
 }
 
@@ -185,7 +208,9 @@ func (s *RosterToolServer) permissionTierRefusal(
 	ctx context.Context,
 	question *Question,
 ) string {
-	return s.tierGuard().Refusal(ctx, question)
+	// No session id on this path: the wrapper is not reached from an answer call.
+	// The refusal record still carries the gate id, tier and form.
+	return s.tierGuard().Refusal(ctx, question, "")
 }
 
 // tierProbeInput builds the --input argument the probe expects: the Bash command

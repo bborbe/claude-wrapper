@@ -206,6 +206,11 @@ type RosterToolServer struct {
 	// control. Empty refuses the same way AnswerPathScript does: the guard never
 	// fails open.
 	PermissionTierScript string
+	// TierRefusalRecorder persists an operator-tier refusal against the park it
+	// refused, so the timeout denial can name its cause instead of returning the
+	// same sentence for a refused park and one that reached nobody. Nil records
+	// nothing; the refusal text is unaffected.
+	TierRefusalRecorder RefusalRecorder
 	// AnswerTierScript is claude-supervisor's answer-tier.py
 	// (DefaultAnswerTierScript). answer_permission records which manager tier must
 	// answer a worker's park and whether the caller is that tier. Empty disables

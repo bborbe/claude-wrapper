@@ -255,6 +255,9 @@ type supervisor struct {
 	selfURL string
 	// exitRecorder writes how each child ended. Nil disables the record.
 	exitRecorder SessionExitRecorder
+	// parkCauses reads what the record says happened to a park, so the timeout denial
+	// can name its cause. Nil yields an empty cause and the original sentence.
+	parkCauses ParkCauseReader
 	// store owns the durable half: the child's endpoints and the record that lets
 	// a successor find them.
 	store    SessionStore
@@ -742,7 +745,7 @@ func (s *supervisor) scheduleTimeout(
 		if err := s.Answer(s.ctx, id, question.RequestID, Answer{
 			Kind:     AnswerKindPermission,
 			Behavior: "deny",
-			Message:  timeoutDenialMessage(question.ToolName, s.policy.PermissionTimeout),
+			Message:  timeoutDenialMessage(question.ToolName, s.policy.PermissionTimeout, s.parkCause(question.RequestID)),
 		}); err != nil {
 			log.Printf("WARNING: permission timeout for %s could not be delivered: %v",
 				question.RequestID, err)
@@ -753,7 +756,7 @@ func (s *supervisor) scheduleTimeout(
 			s.policy.Decider.RecordSettled(
 				s.ctx, id, c.policy, question,
 				"deny", DecidedByTimeout,
-				timeoutDenialMessage(question.ToolName, s.policy.PermissionTimeout), &latency,
+				timeoutDenialMessage(question.ToolName, s.policy.PermissionTimeout, s.parkCause(question.RequestID)), &latency,
 			)
 		}
 		log.Printf("permission timeout: denied %s for %s after %s",
@@ -768,16 +771,32 @@ func (s *supervisor) scheduleTimeout(
 // judged, not that a manager could still release it, and not what to do next.
 // The timeout is the one denial a headless worker can act on — the park was
 // escalated to the manager that owns it, so the message names that route.
-func timeoutDenialMessage(toolName string, hold time.Duration) string {
+//
+// ⚠️ One sentence for both outcomes is the defect this exists to remove: a park
+// that reached NO answerer and a park a manager was REFUSED must not both read
+// as "nothing happened", because they need different fixes. `cause` carries what
+// the record says — the wake ledger's result token and the classifier's refusal —
+// and appends it, so the worker can tell which of the two it hit.
+func timeoutDenialMessage(toolName string, hold time.Duration, cause ParkCause) string {
 	if toolName == "" {
 		toolName = "the command"
 	}
-	return fmt.Sprintf(
+	message := fmt.Sprintf(
 		"claude-wrapper: %s was escalated to your manager and not answered within %s; "+
 			"nothing was authorised. Route it to your manager (SendMessage) or have the manager "+
 			"answer the parked gate, then retry.",
 		toolName, hold,
 	)
+	return message + causeClause(cause)
+}
+
+// parkCause reads what the record says happened to `gateID`. A supervisor with no
+// reader yields an empty cause, and the denial keeps its original sentence.
+func (s *supervisor) parkCause(gateID string) ParkCause {
+	if s.parkCauses == nil {
+		return ParkCause{}
+	}
+	return s.parkCauses.Cause(gateID)
 }
 
 // PollAnswer reports whether the pending request has been answered yet.
