@@ -67,6 +67,9 @@ const (
 	// rowReasonLiveNoChange is a live session that has produced nothing for
 	// progressStallThreshold: it holds a process but is doing no work.
 	rowReasonLiveNoChange = "live-no-change"
+	// rowReasonUnflagged marks a considered row nobody flagged; it is excluded
+	// from the count, never classified.
+	rowReasonUnflagged = "unflagged"
 	// reasonAwaitingApproval is the operator-approval inbox hold. It is a bare
 	// literal in heldStateReason; named here so the classifier and the hold cannot
 	// drift apart on its spelling.
@@ -107,6 +110,12 @@ type RowStateInput struct {
 	Deferred bool
 	// ForeignVault is a row another vault family's loop owns.
 	ForeignVault bool
+	// Unflagged is a row the tick considers but nobody flagged. The goal/topic
+	// query admits every `in_progress` goal and topic, flagged or not, so the
+	// manager-admission path can see an absent one; those rows are refused
+	// `flag-provenance-unrecorded`, and counting them would inflate `broken` with
+	// rows the measure is not about. The population is FLAGGED rows only (SC1).
+	Unflagged bool
 }
 
 // ClassifyRowState maps one row to exactly one state, and names the reason.
@@ -119,6 +128,9 @@ type RowStateInput struct {
 func ClassifyRowState(in RowStateInput) (RowState, string) {
 	if in.ForeignVault {
 		return RowStateExcluded, reasonForeignVault
+	}
+	if in.Unflagged {
+		return RowStateExcluded, rowReasonUnflagged
 	}
 	// Case 0: the tick itself started or nudged the row. No probe needed, and no
 	// probe could be more current than the action.
@@ -528,6 +540,14 @@ func (t *FlaggedTick) appendDeferredStates(
 		if seen[key] {
 			continue
 		}
+		// `DeferredRows` reads every vault in the index, so without this each family
+		// tick would count every family's deferred rows — the same row once per
+		// family, and a family with no flagged rows of its own reporting a waiting
+		// count. Same name-only family compare the tick's own `foreign-vault` skip
+		// uses (`classify`).
+		if err := RefuseForeignVault(ctx, t.OwnVault, row.Vault, ""); err != nil {
+			continue
+		}
 		state, reason := ClassifyRowState(RowStateInput{Deferred: true})
 		entries = append(entries, RowStateEntry{Key: key, State: state, Reason: reason})
 	}
@@ -581,6 +601,7 @@ func (t *FlaggedTick) classifyRowStates(
 			Nudged:       nudged[key],
 			Deferred:     row.Deferred,
 			ForeignVault: inReason(skipped, refused, key, reasonForeignVault),
+			Unflagged:    !row.Flag,
 		}
 		// A live SESSION is any of: the two not-absent reasons (liveness could not
 		// prove the session gone), and `already-live` — the open endpoint found the

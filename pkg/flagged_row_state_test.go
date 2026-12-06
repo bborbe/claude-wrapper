@@ -389,6 +389,10 @@ var _ = ginkgo.Describe("row state", func() {
 				BlockedBy:           []string{"[[Backstop Epoch Scan]]"},
 				BlockedUnresolvable: true,
 				BlockedNeverClears:  `"Backstop Epoch Scan" is aborted`,
+				// The classifier counts FLAGGED rows only (an unflagged row is
+				// excluded, never classified), and every row the tick hands it from
+				// the eligible query is flagged.
+				Flag: true,
 			}}
 			result := &FlaggedTickResult{
 				Skipped: []string{"personal/task/held-row: blocked"},

@@ -807,13 +807,23 @@ func (t *FlaggedTick) Run(ctx context.Context) error {
 	cache := &flaggedRowCache{}
 	stateDir := t.flaggedCacheDir(ctx)
 	t.seedCacheFromDisk(cache, stateDir, interval)
-	go t.refreshLoop(ctx, cache, interval, stateDir)
+	// The refresh loop writes the row cache into stateDir, so Run must not return
+	// while it can still write: a caller that removes stateDir after Run returns
+	// (a test's TempDir cleanup, a daemon shutting down) would otherwise race a
+	// late `saveFlaggedCache`. Observed as "unlinkat … directory not empty" in
+	// the send-timeout spec even after that spec joined Run itself.
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		t.refreshLoop(ctx, cache, interval, stateDir)
+	}()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		t.tickAndLog(ctx, cache)
 		select {
 		case <-ctx.Done():
+			<-refreshDone
 			return ctx.Err()
 		case <-ticker.C:
 		}

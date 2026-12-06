@@ -250,5 +250,12 @@ func (s ExecFlaggedRowsSource) Rows(ctx context.Context) ([]FlaggedRow, error) {
 	if err := json.Unmarshal(out, &payload); err != nil {
 		return nil, errors.Wrap(ctx, err, "decode flagged rows")
 	}
+	// Every row the flagged-rows predicate returns IS flagged — that is its
+	// eligibility rule — but `Flag` is `json:"-"`, so the decode leaves it false.
+	// Set it here, at the one source that knows, so a consumer that counts only
+	// flagged rows (the row-state classifier) does not silently drop them all.
+	for i := range payload.Rows {
+		payload.Rows[i].Flag = true
+	}
 	return payload.Rows, nil
 }
