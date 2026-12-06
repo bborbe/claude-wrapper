@@ -152,6 +152,14 @@ func (c *Census) Run(ctx context.Context) (Report, error) {
 		states: pkg.NewSubjectStateReader(cfg.WorkerManagerDir, cfg.StateDir, cfg.Now),
 	}
 	reader.vaultPaths, reader.vaultsErr = c.vaultPaths(ctx)
+	// Probe every vault root once, before the per-manager reads. A daemon that
+	// cannot read its vaults would otherwise report one unreadable manager per
+	// row, which is the same daemon-wide fault reported N times.
+	if reader.vaultsErr == nil {
+		if err := pkg.ProbeVaults(ctx, probeVaults(reader.vaultPaths)); err != nil {
+			return Report{}, errors.Wrapf(ctx, err, "daemon-unreadable")
+		}
+	}
 
 	report := Report{
 		GeneratedAt: stamp.Time().Format(time.RFC3339),
@@ -261,6 +269,16 @@ func (c *Census) vaultPaths(ctx context.Context) (map[string]string, error) {
 		paths[strings.ToLower(vault.Name)] = vault.Path
 	}
 	return paths, nil
+}
+
+// probeVaults turns the census's folded name → path map into the list the vault
+// probe reads. Only the path is load-bearing; the name is what a failure quotes.
+func probeVaults(paths map[string]string) []pkg.Vault {
+	vaults := make([]pkg.Vault, 0, len(paths))
+	for name, path := range paths {
+		vaults = append(vaults, pkg.Vault{Name: name, Path: path})
+	}
+	return vaults
 }
 
 // subjectReader gathers the facts BucketFor reduces, for the managers of one

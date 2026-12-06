@@ -112,7 +112,15 @@ func (e *openExecutor) openBatch(
 	verdicts := make([]OpenVerdict, 0, len(rows))
 	vaults, err := e.listVaults(ctx)
 	if err != nil {
-		return e.refuseBatch(ctx, rows, verdicts, err)
+		// An unreadable vault list is the same daemon-wide fault as an unreadable
+		// vault root: every row would fail identically, so it is answered once.
+		return e.refuseDaemon(ctx, rows, err)
+	}
+	// Probe the vault roots once, before any per-row read. Without this, a daemon
+	// that cannot read its vault at all reports one `row-unreadable` per row and
+	// the single fault is named nowhere.
+	if err := ProbeVaults(ctx, vaults); err != nil {
+		return e.refuseDaemon(ctx, rows, err)
 	}
 	for _, row := range rows {
 		if ctx.Err() != nil {
@@ -127,23 +135,26 @@ func (e *openExecutor) openBatch(
 	return verdicts
 }
 
-// refuseBatch refuses every row when the vault list itself could not be read.
-func (e *openExecutor) refuseBatch(
-	ctx context.Context,
+// refuseDaemon refuses the whole batch with ONE verdict when the daemon cannot
+// read its own vault.
+//
+// A vault-wide read failure is not a property of any row: every row would fail
+// the same way. Returning one refusal per row is what made a single broken
+// daemon read as N broken pages, with a diagnosis cost proportional to the row
+// count. The response therefore carries exactly one verdict, and its message
+// names the vault and the OS error. The log gets one line, not one per row.
+func (e *openExecutor) refuseDaemon(
+	_ context.Context,
 	rows []OpenRow,
-	verdicts []OpenVerdict,
 	err error,
 ) []OpenVerdict {
-	message := fmt.Sprintf("vault list unreadable: %v", err)
-	for _, row := range rows {
-		if ctx.Err() != nil {
-			break
-		}
-		verdict := newOpenVerdict(row)
-		verdict.refuse(OpenRefusal{Reason: OpenReasonRowUnreadable, Message: message})
-		verdicts = append(verdicts, e.finish(verdict))
-	}
-	return verdicts
+	verdict := OpenVerdict{Path: OpenPathNone}
+	verdict.refuse(OpenRefusal{
+		Reason:  OpenReasonDaemonUnreadable,
+		Message: fmt.Sprintf("daemon cannot read its vault: %v", err),
+	})
+	e.logf("open: reason=%s rows=%d error=%v", OpenReasonDaemonUnreadable, len(rows), err)
+	return []OpenVerdict{verdict}
 }
 
 // openRow decides and applies one row. Every return passes through finish, so

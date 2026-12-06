@@ -79,9 +79,14 @@ A resume-open therefore appends a second `metrics_sessions` row for a session id
 `work-on-task` also appends. That duplicate-id append is accepted by `bindSpawnedTask`'s contract
 and is not new — `spawn_agent`'s resume path already produced it.
 
-`reason` tokens: `missing-row`, `row-unreadable`, `undecidable-role`, `manager-mode-headless`,
-`truncated-id`, `liveness-unreadable`, `answer-path`, `role-map-key-missing`, `hold-window`,
-`goal-loop-unsupported`, `target-unsupported`, `in-flight`, `spawn-refused`, `vault-mismatch`.
+`reason` tokens: `daemon-unreadable`, `missing-row`, `row-unreadable`, `undecidable-role`,
+`manager-mode-headless`, `truncated-id`, `liveness-unreadable`, `answer-path`,
+`role-map-key-missing`, `hold-window`, `goal-loop-unsupported`, `target-unsupported`, `in-flight`,
+`spawn-refused`, `vault-mismatch`.
+
+`daemon-unreadable` is the one token that is **not** a property of the row it answers: the daemon
+could not read its own vault (typically macOS Full-Disk-Access was revoked by a binary upgrade), so
+every row would fail identically. It is returned **once for the whole batch** — see § Response.
 
 Each verdict also writes one log line:
 
@@ -100,10 +105,18 @@ open: row=<vault>/<kind>/<name> role=<r> mode=<m> branch=<b> path=<p> window=<id
 One verdict per request row, in request order. A malformed request is `400` on REST and `isError`
 on `open_rows`, with nothing opened.
 
+**One exception:** when the daemon cannot read its own vault, the response carries exactly **one**
+verdict with `reason: daemon-unreadable`, whatever the row count. Reporting it per row is what made
+a single broken daemon read as N broken pages; the message names the vault and the OS error, and the
+log gets one line rather than one per row.
+
 ## Decision order
 
 The first match wins. Every refusal is decided before the first side effect.
 
+0. Probe every configured vault root once, before any per-row read. A root that cannot be opened
+   and read → the whole batch is `daemon-unreadable` (one verdict). This is what separates a broken
+   daemon from a broken page.
 1. Read the page. No page → `missing-row`. Read error → `row-unreadable`.
 2. Role:
    - task, absent or blank `role` → `agent`, `defaulted`;

@@ -48,6 +48,7 @@ const OpenModeNoteNormalised = "normalised interactive->headless"
 const (
 	OpenReasonMissingRow          = "missing-row"
 	OpenReasonRowUnreadable       = "row-unreadable"
+	OpenReasonDaemonUnreadable    = "daemon-unreadable"
 	OpenReasonUndecidableRole     = "undecidable-role"
 	OpenReasonManagerModeHeadless = "manager-mode-headless"
 	OpenReasonTruncatedID         = "truncated-id"
@@ -80,6 +81,7 @@ const OpenAnswerPathRemedy = "arm this session's manager loop and re-run"
 var openRemedies = map[string]string{
 	OpenReasonMissingRow:          "check the page title, kind and vault, then re-run",
 	OpenReasonRowUnreadable:       "fix the page or its vault, then re-run",
+	OpenReasonDaemonUnreadable:    "restore the daemon's read access to its vault (macOS Full-Disk-Access), then re-run",
 	OpenReasonUndecidableRole:     "set role to agent, human or manager on the task, then re-run",
 	OpenReasonManagerModeHeadless: "remove mode: headless from the page — a manager opens as a tab — then re-run",
 	OpenReasonTruncatedID:         "write the full 36-character claude_session_id on the page, or clear it, then re-run",
