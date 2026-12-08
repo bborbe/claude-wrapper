@@ -6,6 +6,7 @@ package pkg
 
 import (
 	"context"
+	"strings"
 
 	"github.com/bborbe/errors"
 )
@@ -36,6 +37,17 @@ type DueParkWatchProcedure struct {
 	// task. nil means no check, which is the pre-fix behaviour and is wired only by
 	// a caller that genuinely has no index.
 	Blockers func(ctx context.Context, task string) ([]string, error)
+	// TaskStatus returns the task's status from the same index the blockers read.
+	// A terminal status (completed/aborted/hold) means the watch has nothing left
+	// to resume, so the tick releases it instead of retrying forever. nil means no
+	// check, which is the pre-fix behaviour and is wired only by a caller that
+	// genuinely has no index.
+	TaskStatus func(ctx context.Context, task string) (string, error)
+	// Release drops the watch that carries the task, so a terminal-task watch
+	// stops being due. It is required whenever TaskStatus is wired: a terminal
+	// task with no release seam would be skipped forever and the watch would stay
+	// due.
+	Release func(ctx context.Context, task string) error
 	// Resume opens the task BY NAME through the open surface (`OpenRow{Kind: task,
 	// Vault, Name}` — the vault resolved by first hit across the filtered vault
 	// list). It takes the TASK, not a session id: the watch names a task, and the
@@ -57,6 +69,9 @@ func (p *DueParkWatchProcedure) Run(ctx context.Context) (KeepaliveEffect, error
 	if p.Resume == nil {
 		return KeepaliveEffect{}, errors.New(ctx, "due-park-watch has no resume action")
 	}
+	if p.TaskStatus != nil && p.Release == nil {
+		return KeepaliveEffect{}, errors.New(ctx, "due-park-watch has a status source but no release action")
+	}
 	tasks, err := p.DueTasks(ctx)
 	if err != nil {
 		return KeepaliveEffect{}, errors.Wrap(ctx, err, "read park watches failed")
@@ -67,41 +82,92 @@ func (p *DueParkWatchProcedure) Run(ctx context.Context) (KeepaliveEffect, error
 	return p.actOnFirstFree(ctx, tasks)
 }
 
-// actOnFirstFree resumes the first due task that is not gated, and reports the
-// first gated skip when none is free.
+// taskAction is what actOnTask did with one due task.
+type taskAction int
+
+const (
+	taskResumed taskAction = iota
+	taskReleased
+	taskSkipped
+)
+
+// taskOutcome is the result of handling one due task: the action taken and the
+// effect that describes it.
+type taskOutcome struct {
+	action taskAction
+	effect KeepaliveEffect
+}
+
+// actOnFirstFree resumes the first due task that is not gated, releases terminal
+// watches, and reports the first release or gated skip when nothing resumed.
 //
-// ⚠️ **No head-of-line blocking, and no silent stall.** A gated task must not stop
-// the scan: `DueTasks` is sorted, so the same blocked task would otherwise be the
-// first every tick and the leg would resume nothing at all while any blocker
-// stayed open. Skip it, remember the first skip for the log, continue.
+// ⚠️ **No head-of-line blocking, and no silent stall.** A gated or terminal task
+// must not stop the scan: `DueTasks` is sorted, so the same task would otherwise
+// be first every tick and the leg would resume nothing at all while it stayed
+// open. Handle it, remember it for the log, continue.
 func (p *DueParkWatchProcedure) actOnFirstFree(
 	ctx context.Context,
 	tasks []string,
 ) (KeepaliveEffect, error) {
 	var firstSkip *KeepaliveEffect
+	var firstRelease *KeepaliveEffect
 	for _, task := range tasks {
 		if task == "" {
 			return KeepaliveEffect{}, errors.New(ctx, "due park watch names no task")
 		}
-		blockers, err := p.blockers(ctx, task)
+		outcome, err := p.actOnTask(ctx, task)
 		if err != nil {
 			return KeepaliveEffect{}, err
 		}
-		if len(blockers) > 0 {
-			if firstSkip == nil {
-				firstSkip = blockedSkip(task, blockers)
+		switch outcome.action {
+		case taskResumed:
+			return outcome.effect, nil
+		case taskReleased:
+			if firstRelease == nil {
+				firstRelease = &outcome.effect
 			}
-			continue
+		case taskSkipped:
+			if firstSkip == nil {
+				firstSkip = &outcome.effect
+			}
 		}
-		if resumeErr := p.Resume(ctx, task); resumeErr != nil {
-			return KeepaliveEffect{}, errors.Wrapf(ctx, resumeErr, "resume %s failed", task)
-		}
-		return KeepaliveEffect{Result: KeepaliveResultResumed, SessionID: task}, nil
+	}
+	if firstRelease != nil {
+		return *firstRelease, nil
 	}
 	if firstSkip != nil {
 		return *firstSkip, nil
 	}
 	return KeepaliveEffect{Result: KeepaliveResultNone}, nil
+}
+
+// actOnTask handles one due task: release a terminal watch, skip a gated row, or
+// resume. Exactly one action is taken.
+func (p *DueParkWatchProcedure) actOnTask(ctx context.Context, task string) (taskOutcome, error) {
+	status, err := p.taskStatus(ctx, task)
+	if err != nil {
+		return taskOutcome{}, err
+	}
+	if isTerminalTaskStatus(status) {
+		if releaseErr := p.release(ctx, task); releaseErr != nil {
+			return taskOutcome{}, releaseErr
+		}
+		return taskOutcome{action: taskReleased, effect: *releasedEffect(task)}, nil
+	}
+	blockers, err := p.blockers(ctx, task)
+	if err != nil {
+		return taskOutcome{}, err
+	}
+	if len(blockers) > 0 {
+		return taskOutcome{action: taskSkipped, effect: *blockedSkip(task, blockers)}, nil
+	}
+	if resumeErr := p.Resume(ctx, task); resumeErr != nil {
+		return taskOutcome{}, errors.Wrapf(ctx, resumeErr, "resume %s failed", task)
+	}
+	return taskOutcome{
+		action: taskResumed,
+		effect: KeepaliveEffect{Result: KeepaliveResultResumed, SessionID: task},
+	}, nil
 }
 
 // blockers returns the task's unresolved blockers, or nil when no check is wired.
@@ -114,6 +180,51 @@ func (p *DueParkWatchProcedure) blockers(ctx context.Context, task string) ([]st
 		return nil, errors.Wrapf(ctx, err, "read blockers for %s failed", task)
 	}
 	return blockers, nil
+}
+
+// taskStatus returns the task's status, or "" when no status source is wired.
+func (p *DueParkWatchProcedure) taskStatus(ctx context.Context, task string) (string, error) {
+	if p.TaskStatus == nil {
+		return "", nil
+	}
+	status, err := p.TaskStatus(ctx, task)
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "read status for %s failed", task)
+	}
+	return status, nil
+}
+
+// release drops the watch that carries the task.
+func (p *DueParkWatchProcedure) release(ctx context.Context, task string) error {
+	if p.Release == nil {
+		return errors.New(ctx, "due-park-watch has no release action")
+	}
+	if err := p.Release(ctx, task); err != nil {
+		return errors.Wrapf(ctx, err, "release watch for %s failed", task)
+	}
+	return nil
+}
+
+// isTerminalTaskStatus reports whether a task status means the watch has nothing
+// left to resume. `hold` is included because a held row is a deliberate operator
+// park, not a due resume: releasing its watch is what stops the tick retrying it.
+func isTerminalTaskStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "aborted", "hold":
+		return true
+	default:
+		return false
+	}
+}
+
+// releasedEffect builds the attributable release: the watch's task and the reason
+// it was terminal.
+func releasedEffect(task string) *KeepaliveEffect {
+	return &KeepaliveEffect{
+		Result:    KeepaliveResultReleased,
+		SessionID: task,
+		Reason:    "terminal-task",
+	}
 }
 
 // blockedSkip builds the attributable skip: the row, the reason, and the blockers

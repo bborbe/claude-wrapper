@@ -54,6 +54,10 @@ const (
 	// KeepaliveResultKept means a candidate was examined and deliberately left
 	// alone — a live session, a held one, a `STOPPED` one.
 	KeepaliveResultKept KeepaliveResult = "kept"
+	// KeepaliveResultReleased means a due park watch was dropped because the task
+	// it waited on is already terminal (completed/aborted/hold), so there is
+	// nothing left to resume and the watch must stop being due.
+	KeepaliveResultReleased KeepaliveResult = "released"
 	// KeepaliveResultSkipped means the procedure declined for a named reason it
 	// carries in Reason.
 	KeepaliveResultSkipped KeepaliveResult = "skipped"
@@ -74,6 +78,7 @@ var KeepaliveEffects = []KeepaliveResult{
 	KeepaliveResultRestarted,
 	KeepaliveResultNudged,
 	KeepaliveResultKept,
+	KeepaliveResultReleased,
 	KeepaliveResultSkipped,
 	KeepaliveResultCapped,
 	KeepaliveResultNone,
@@ -92,13 +97,13 @@ func (r KeepaliveResult) Known() bool {
 
 // requiresSessionID reports whether an effect word names a session it changed.
 //
-// The ACT words do: a `resumed`, `restarted`, `nudged` or `closed` line with no
-// id cannot be joined to the session that came back. The REPORT and REFUSAL words
-// do not: a wake miss may be a subject with no manager at all, and a `capped` or
-// `skipped` may name a subject rather than a session.
+// The ACT words do: a `resumed`, `restarted`, `nudged`, `released` or `closed`
+// line with no id cannot be joined to the session that came back. The REPORT and
+// REFUSAL words do not: a wake miss may be a subject with no manager at all, and
+// a `capped` or `skipped` may name a subject rather than a session.
 func requiresSessionID(result KeepaliveResult) bool {
 	switch result {
-	case KeepaliveResultResumed, KeepaliveResultRestarted, KeepaliveResultNudged:
+	case KeepaliveResultResumed, KeepaliveResultRestarted, KeepaliveResultNudged, KeepaliveResultReleased:
 		return true
 	default:
 		return false

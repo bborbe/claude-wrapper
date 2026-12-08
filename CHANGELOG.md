@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+- fix: **a due park watch whose task is already terminal is released instead of stalling the tick.** `actOnFirstFree` returned the whole effect on a refused `Resume`, so one terminal-task watch at the head of the sorted due queue aborted the scan and no other watch resumed (measured 2026-12-08 09:00–13:44: every tick errored on the same completed-task watch; 6 of the first 10 due tasks were `completed`). The procedure now reads the task's status first (`TaskStatus`), releases the watch when the status is terminal (`completed`/`aborted`/`hold`) via `park-event.py release`, reports `result=released reason=terminal-task`, and continues to the next due task. Change set: `pkg/keepalive.go`, `pkg/keepalive_due_park_watch.go`, `pkg/keepalive_park_event_release.go`, `pkg/keepalive_vault_api_task_status.go`, `main_keepalive.go`, tests, `CHANGELOG.md`. Task: da51223b-af27-4019-8654-e182ed3d1332
+
 ## v0.94.5
 
 - fix: **a failed lapse publish reports the child's stderr, not only its exit code.** `runScript` returned the exit code with a nil error on a non-zero exit and dropped the child's stderr, and `NewLapsePublisher` formatted only `publish exited %d`. The daemon therefore logged `publish exited 126` once a minute for 43 owed lapses with no way to recover the cause (2026-12-08, 06:08–06:17Z). `runScript` now returns stderr separately and the publisher reports `publish exited N: <stderr>`. Change set: `pkg/lapse_exec.go`, `pkg/lapse_exec_test.go`, `pkg/keepalive_script.go`, `CHANGELOG.md`. Task: 97b73562-e56b-45ab-ae47-efd2130de835

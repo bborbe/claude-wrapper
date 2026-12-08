@@ -335,8 +335,13 @@ func newKeepaliveProcedures(
 			// The same index the flagged tick reads: a `blocked_by` row must be
 			// skipped on the same rule in both legs, or the keep-alive re-spawns a
 			// row the tick has already refused as `blocked`.
-			Blockers: pkg.NewVaultAPIBlockers(pkg.HTTPVaultAPIClient{BaseURL: *flaggedTickVaultAPIURL}),
-			Resume:   newDueParkResume(filtered, act),
+			Blockers:   pkg.NewVaultAPIBlockers(pkg.HTTPVaultAPIClient{BaseURL: *flaggedTickVaultAPIURL}),
+			TaskStatus: pkg.NewVaultAPITaskStatus(pkg.HTTPVaultAPIClient{BaseURL: *flaggedTickVaultAPIURL}),
+			// A due watch whose task is already terminal must be released, not
+			// retried: the open endpoint refuses it, and a refused resume aborts the
+			// whole scan (head-of-line).
+			Release: pkg.NewParkEventRelease(keepaliveScript("park-event.py")),
+			Resume:  newDueParkResume(filtered, act),
 		},
 		&pkg.ParkNudgeProcedure{
 			Nudges: newParkNudges(filtered),

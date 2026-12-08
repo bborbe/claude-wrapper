@@ -165,6 +165,117 @@ var _ = ginkgo.Describe("DueParkWatchProcedure", func() {
 		gomega.Expect(err).To(gomega.HaveOccurred())
 	})
 
+	// ⚠️ SC2/SC3: a terminal-task watch at the head must not stall the leg. On
+	// 319db9f the refused resume returned the whole effect and the eligible watch
+	// was never reached (0 resumes). With the status seam wired, the terminal watch
+	// is released and the eligible one resumes (1).
+	ginkgo.It("releases a terminal-task watch and resumes the eligible one after it", func() {
+		resumed := &[]string{}
+		released := &[]string{}
+		procedure := &DueParkWatchProcedure{
+			DueTasks: func(context.Context) ([]string, error) {
+				return []string{"terminal", "eligible"}, nil
+			},
+			TaskStatus: func(_ context.Context, task string) (string, error) {
+				if task == "terminal" {
+					return "completed", nil
+				}
+				return "in_progress", nil
+			},
+			Release: func(_ context.Context, task string) error {
+				*released = append(*released, task)
+				return nil
+			},
+			Resume: func(_ context.Context, task string) error {
+				*resumed = append(*resumed, task)
+				return nil
+			},
+		}
+
+		effect, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.Not(gomega.HaveOccurred()))
+		gomega.Expect(effect).To(gomega.Equal(KeepaliveEffect{
+			Result:    KeepaliveResultResumed,
+			SessionID: "eligible",
+		}))
+		gomega.Expect(*resumed).To(gomega.Equal([]string{"eligible"}))
+		gomega.Expect(*released).To(gomega.Equal([]string{"terminal"}))
+	})
+
+	ginkgo.It("reports released when every due task is terminal", func() {
+		released := &[]string{}
+		procedure := &DueParkWatchProcedure{
+			DueTasks: func(context.Context) ([]string, error) {
+				return []string{"done", "gone"}, nil
+			},
+			TaskStatus: func(context.Context, string) (string, error) { return "completed", nil },
+			Release: func(_ context.Context, task string) error {
+				*released = append(*released, task)
+				return nil
+			},
+			Resume: func(context.Context, string) error {
+				return errors.New(ctx, "must not resume a terminal task")
+			},
+		}
+
+		effect, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.Not(gomega.HaveOccurred()))
+		gomega.Expect(effect).To(gomega.Equal(KeepaliveEffect{
+			Result:    KeepaliveResultReleased,
+			SessionID: "done",
+			Reason:    "terminal-task",
+		}))
+		gomega.Expect(*released).To(gomega.Equal([]string{"done", "gone"}))
+	})
+
+	ginkgo.It("treats hold as terminal and releases the watch", func() {
+		released := &[]string{}
+		procedure := &DueParkWatchProcedure{
+			DueTasks:   func(context.Context) ([]string, error) { return []string{"held"}, nil },
+			TaskStatus: func(context.Context, string) (string, error) { return "hold", nil },
+			Release: func(_ context.Context, task string) error {
+				*released = append(*released, task)
+				return nil
+			},
+			Resume: func(context.Context, string) error {
+				return errors.New(ctx, "must not resume a held task")
+			},
+		}
+
+		effect, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.Not(gomega.HaveOccurred()))
+		gomega.Expect(effect.Result).To(gomega.Equal(KeepaliveResultReleased))
+		gomega.Expect(*released).To(gomega.Equal([]string{"held"}))
+	})
+
+	ginkgo.It("surfaces a status read failure rather than releasing or resuming", func() {
+		procedure := &DueParkWatchProcedure{
+			DueTasks:   func(context.Context) ([]string, error) { return []string{"p1"}, nil },
+			TaskStatus: func(context.Context, string) (string, error) { return "", errors.New(ctx, "vault-api unavailable") },
+			Release:    func(context.Context, string) error { return nil },
+			Resume:     func(context.Context, string) error { return nil },
+		}
+
+		_, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.HaveOccurred())
+	})
+
+	ginkgo.It("refuses a status source with no release action", func() {
+		procedure := &DueParkWatchProcedure{
+			DueTasks:   func(context.Context) ([]string, error) { return []string{"p1"}, nil },
+			TaskStatus: func(context.Context, string) (string, error) { return "in_progress", nil },
+			Resume:     func(context.Context, string) error { return nil },
+		}
+
+		_, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.HaveOccurred())
+	})
+
 	ginkgo.DescribeTable("refuses a procedure wired without a collaborator",
 		func(procedure *DueParkWatchProcedure) {
 			_, err := procedure.Run(ctx)
