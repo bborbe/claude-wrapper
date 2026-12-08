@@ -101,6 +101,14 @@ var _ = ginkgo.Describe("a Bash standing grant is a command scope", func() {
 			"cd /Users/bborbe/Documents/workspaces/echo-sky-run-improve-1-4 && npx vitest run $(rm -rf /tmp/x)"),
 		ginkgo.Entry("a grant with no word boundary",
 			"cd /Users/bborbe/Documents/workspaces/echo-sky-run-improve-1-4 && npx vitest runner src/levels/level1-4.toolkit.test.ts"),
+		ginkgo.Entry("a sort that writes",
+			"cd /Users/bborbe/Documents/workspaces/echo-sky-run-improve-1-4 && npx vitest run src/levels/level1-4.toolkit.test.ts | sort -o /tmp/out"),
+		ginkgo.Entry("a sed that edits in place",
+			"cd /Users/bborbe/Documents/workspaces/echo-sky-run-improve-1-4 && npx vitest run src/levels/level1-4.toolkit.test.ts | sed -i 's/a/b/' src/levels/level1-4.toolkit.test.ts"),
+		ginkgo.Entry("a jq that writes in place",
+			"cd /Users/bborbe/Documents/workspaces/echo-sky-run-improve-1-4 && npx vitest run src/levels/level1-4.toolkit.test.ts | jq --in-place . /tmp/x.json"),
+		ginkgo.Entry("a yq that writes in place",
+			"cd /Users/bborbe/Documents/workspaces/echo-sky-run-improve-1-4 && npx vitest run src/levels/level1-4.toolkit.test.ts | yq -i '.a=1' /tmp/x.yaml"),
 	)
 
 	// SC4: the shape matches and only the tier guard can refuse — so this spec
