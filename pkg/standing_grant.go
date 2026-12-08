@@ -261,6 +261,11 @@ func scopeHeadSafe(head string) bool {
 				strings.HasPrefix(head[i:], ">&2"),
 				strings.HasPrefix(head[i:], ">&-"):
 				i += 2
+				// `2>&1rm` is a redirect to a FILE named `1rm`, not a
+				// duplication: the byte after the fd must end the redirect.
+				if i+1 < len(head) && !shellBoundary(head[i+1]) {
+					return false
+				}
 			case strings.HasPrefix(head[i:], ">/dev/null"):
 				i += len(">/dev/null") - 1
 				if i+1 < len(head) && !shellBoundary(head[i+1]) {
@@ -284,12 +289,14 @@ func readOnlyFilter(segment string) bool {
 	if strings.ContainsAny(segment, "`;<>&") || strings.Contains(segment, "$(") {
 		return false
 	}
-	fields := strings.Fields(strings.TrimSpace(segment))
+	fields := shellFields(segment)
 	if len(fields) == 0 {
 		return false
 	}
-	name := filepath.Base(fields[0])
-	if !readOnlyFilters[name] {
+	// A bare command name only: `/tmp/evil/head` or `./sed` would run an
+	// arbitrary local binary under an allowlisted basename.
+	name := fields[0]
+	if strings.Contains(name, "/") || !readOnlyFilters[name] {
 		return false
 	}
 	return filterFlagsAllowed(name, fields[1:])
@@ -304,23 +311,92 @@ var readOnlyFilters = map[string]bool{
 }
 
 // filterFlagsAllowed refuses the flags that turn a filter into a writer.
-func filterFlagsAllowed(name string, flags []string) bool {
+func filterFlagsAllowed(name string, args []string) bool {
 	switch name {
 	case "sort":
-		return !hasAnyFlag(flags, "-o", "--output", "--compress-program")
+		if hasAnyFlag(args, "-o", "--output", "--compress-program") {
+			return false
+		}
 	case "jq":
-		return !hasAnyFlag(flags, "-i", "--in-place")
+		if hasAnyFlag(args, "-i", "--in-place") {
+			return false
+		}
 	case "yq":
 		// mikefarah/yq spells it `--inplace`; jq-style `-i` is refused too.
-		return !hasAnyFlag(flags, "-i", "--in-place", "--inplace")
+		if hasAnyFlag(args, "-i", "--in-place", "--inplace") {
+			return false
+		}
 	case "rg":
 		// `--pre` runs an arbitrary command per file.
-		return !hasAnyFlag(flags, "--pre")
+		if hasAnyFlag(args, "--pre") {
+			return false
+		}
 	case "sed":
-		return sedIsStreaming(flags)
-	default:
-		return true
+		return sedIsStreaming(args)
 	}
+	// A file operand would read outside the approved action: the filters read
+	// their stdin, so only the pattern/script a filter requires is allowed.
+	return countOperands(name, args) <= maxOperands(name)
+}
+
+// maxOperands is how many non-flag operands a filter legitimately needs.
+func maxOperands(name string) int {
+	switch name {
+	case "grep", "egrep", "fgrep", "rg", "jq", "yq":
+		return 1 // the pattern / filter expression
+	case "tr":
+		return 2 // SET1 SET2
+	default:
+		return 0 // stdin only
+	}
+}
+
+// filterValueFlags are the flags whose NEXT token is a value, not an operand.
+var filterValueFlags = map[string]map[string]bool{
+	"grep":   {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "--regexp": true},
+	"egrep":  {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "--regexp": true},
+	"fgrep":  {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "--regexp": true},
+	"rg":     {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "-g": true},
+	"head":   {"-n": true, "-c": true, "--lines": true, "--bytes": true},
+	"tail":   {"-n": true, "-c": true, "--lines": true, "--bytes": true},
+	"cut":    {"-c": true, "-f": true, "-d": true, "--output-delimiter": true},
+	"sort":   {"-k": true, "-t": true, "--key": true, "--field-separator": true},
+	"uniq":   {"-f": true, "-s": true, "-w": true, "--skip-fields": true, "--skip-chars": true, "--check-chars": true},
+	"column": {"-s": true, "-c": true, "--separator": true, "--output-width": true},
+	"nl":     {"-b": true, "-w": true, "-s": true, "-v": true, "-i": true},
+	"jq":     {"--arg": true, "--argjson": true},
+}
+
+// shellFields splits on whitespace outside quotes, so a quoted pattern with a
+// space stays one operand instead of inflating the count.
+func shellFields(s string) []string {
+	raw := splitUnquoted(strings.TrimSpace(s), ' ')
+	fields := make([]string, 0, len(raw))
+	for _, field := range raw {
+		if trimmed := strings.TrimSpace(field); trimmed != "" {
+			fields = append(fields, trimmed)
+		}
+	}
+	return fields
+}
+
+// countOperands counts the non-flag tokens, skipping each flag's value.
+func countOperands(name string, args []string) int {
+	values := filterValueFlags[name]
+	count := 0
+	expectValue := false
+	for _, arg := range args {
+		if expectValue {
+			expectValue = false
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			expectValue = values[arg]
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 // hasAnyFlag reports whether any flag equals or extends one of the prefixes.
@@ -337,28 +413,32 @@ func hasAnyFlag(flags []string, prefixes ...string) bool {
 
 // sedIsStreaming reports whether sed was given -n and no in-place flag, the
 // only form that cannot write the file it reads.
-func sedIsStreaming(flags []string) bool {
-	if hasAnyFlag(flags, "-i", "--in-place") {
+func sedIsStreaming(args []string) bool {
+	// `-e`/`-f` add further scripts after the first, and only the first was
+	// validated — `sed -n '1p' -e 'e rm -rf x'` executed the second.
+	if hasAnyFlag(args, "-i", "--in-place", "-e", "--expression", "-f", "--file") {
 		return false
 	}
-	if !hasAnyFlag(flags, "-n") {
+	if !hasAnyFlag(args, "-n") {
+		return false
+	}
+	if countOperands("sed", args) != 1 {
 		return false
 	}
 	// `sed -n 'w /tmp/x'` and `'e cmd'` still write and execute, so only a
 	// print-range script is accepted.
 	script := ""
-	for _, flag := range flags {
-		if strings.HasPrefix(flag, "-") {
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") {
 			continue
 		}
-		script = strings.Trim(flag, `'"`)
-		break
+		script = strings.Trim(arg, `'"`)
 	}
 	return sedPrintScript.MatchString(script)
 }
 
 // sedPrintScript is the only sed program a read-only tail may run: a range
-// followed by `p` (`1,80p`, `$p`, `1,5p;10p`).
+// followed by `p` (`1,80p`, `$p`).
 var sedPrintScript = regexp.MustCompile(`^[0-9,$;]*p$`)
 
 // splitUnquoted splits s on sep outside single and double quotes, so a regex
