@@ -226,6 +226,18 @@ var _ = ginkgo.Describe("a Bash standing grant is a command scope", func() {
 		gomega.Expect(release("cd /repo/worktree && npx vitest run x")).To(gomega.BeFalse())
 	})
 
+	// The remainder is parsed with quote state reset, so a stored scope that
+	// ends inside a quote lets bash see a pipe the matcher reads as literal.
+	ginkgo.It("refuses a stored scope ending in an open quote", func() {
+		writeGrant(`cd /repo/worktree && echo "`, "3030c01c")
+		gomega.Expect(release(`cd /repo/worktree && echo " hi" | rm -rf /tmp/x`)).To(gomega.BeFalse())
+	})
+
+	ginkgo.It("refuses a stored scope ending in a backslash", func() {
+		writeGrant(`cd /repo/worktree && echo \`, "3030c01c")
+		gomega.Expect(release(`cd /repo/worktree && echo \ hi`)).To(gomega.BeFalse())
+	})
+
 	// SC4: the shape matches and only the tier guard can refuse — so this spec
 	// fails if the release path stops consulting the guard.
 	ginkgo.It("refuses an operator-tier call whose shape matches the grant", func() {

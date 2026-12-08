@@ -92,6 +92,7 @@ A `Bash` grant names an action the operator approved ("run npx vitest in the …
 worktree"), not one exact command line: the worker composes the command each
 time. The reader therefore accepts a live command when **all** of these hold:
 
+- the stored `input` is balanced — every quote closed, no trailing backslash — so the remainder is parsed from the same quote state bash will use;
 - it starts with the stored `input` at a word boundary (whitespace or a shell
   operator) and carries no newline — `git commit` covers `git commit -m x`,
   never `git commitment`, and a second line is a second command;

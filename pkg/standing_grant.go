@@ -201,6 +201,12 @@ func bashScopeMatches(stored string, live string) bool {
 		strings.HasSuffix(stored, "&") {
 		return false
 	}
+	// The remainder is parsed with quote state reset, so a stored scope that
+	// ends inside a quote (or on a backslash) would let bash see a pipe the
+	// matcher reads as literal.
+	if !balancedQuotes(stored) || strings.HasSuffix(stored, `\`) {
+		return false
+	}
 	if !strings.HasPrefix(live, stored) {
 		return false
 	}
@@ -360,6 +366,32 @@ func patternToken(tok string) bool {
 // sedPrintScript is the only sed program a read-only tail may run: a range
 // followed by `p` (`1,80p`, `$p`).
 var sedPrintScript = regexp.MustCompile(`^[0-9,$;]*p$`)
+
+// balancedQuotes reports whether s closes every quote it opens, so the text
+// after it can be parsed from a clean state.
+func balancedQuotes(s string) bool {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\\':
+			i++
+		case '\'', '"':
+			quote = c
+		}
+	}
+	return quote == 0
+}
 
 // shellFields splits on whitespace outside quotes, so a quoted pattern with a
 // space stays one operand.
