@@ -76,11 +76,6 @@ type OpenExecutorDeps struct {
 	Logf func(format string, args ...any)
 }
 
-// StallClocksReader resolves the progress clock for a row's vault family.
-type StallClocksReader interface {
-	For(vaultName string) ProgressStallClock
-}
-
 // NewOpenExecutor creates the open executor.
 func NewOpenExecutor(deps OpenExecutorDeps) OpenExecutor {
 	return &openExecutor{

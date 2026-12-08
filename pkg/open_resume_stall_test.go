@@ -96,4 +96,29 @@ var _ = ginkgo.Describe("a resume through the open endpoint resets the stall clo
 		gomega.Expect(openResumeStallStamps(dir)).To(gomega.HaveKey(id))
 		gomega.Expect(clk.Stalled(id, signal, now)).To(gomega.BeTrue())
 	})
+
+	// The goal manager's scenario: the run loop and the open path must read ONE
+	// tracker. Two instances over one file would let the tick re-persist its stale
+	// in-memory map and undo the executor's Reset — the reset would look applied
+	// and be gone by the next tick. This asserts the executor's clear is visible
+	// to the tick's own clock, which is only true when they share the instance.
+	ginkgo.It("clears the clock the flagged tick reads", func() {
+		clocks := NewStallClocks([]FamilyConfig{{
+			Vault:    DaemonVault{Name: "v1"},
+			StateDir: dir,
+		}})
+		deps := f.deps()
+		deps.Stall = clocks
+		f.executor = NewOpenExecutor(deps)
+
+		tick := &FlaggedTick{Stall: clocks.For("v1")}
+		signal := "h|1/3"
+		tick.progressStallFor(ctx).Stalled(id, signal, now.Add(-48*time.Hour))
+		gomega.Expect(tick.progressStallFor(ctx).Stalled(id, signal, now)).To(gomega.BeTrue())
+
+		f.executor.OpenRequest(ctx, []OpenRow{openTaskRow("A")}, "caller-1")
+
+		// The tick's clock, not a second one: the reset has to be visible here.
+		gomega.Expect(tick.progressStallFor(ctx).Stalled(id, signal, now)).To(gomega.BeFalse())
+	})
 })

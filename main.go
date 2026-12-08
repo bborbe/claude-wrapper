@@ -1014,7 +1014,7 @@ func startFleetFaces(
 			family.Vault,
 			family.StateDir,
 			family.Interval,
-			attentionURL, stalls.ForFamily(family),
+			attentionURL, stalls.For(family.Vault.Name),
 		)
 	}, ledger, registry, now)
 
@@ -1213,7 +1213,7 @@ func mountOpenSurface(
 	now libtime.CurrentDateTimeGetter,
 	paths openScriptPaths,
 	families []pkg.FamilyConfig,
-) (pkg.OpenExecutor, *pkg.StallClocks) {
+) (pkg.OpenExecutor, pkg.StallClocksReader) {
 	// One progress clock per family, shared by that family's flagged tick and by
 	// the open executor: a resume through either must clear the same instance, or
 	// the other's in-memory copy writes the cleared entry straight back.

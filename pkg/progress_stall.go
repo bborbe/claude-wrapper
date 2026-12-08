@@ -123,6 +123,11 @@ type ProgressStallClock interface {
 	Reset(key string)
 }
 
+// StallClocksReader resolves the progress clock for a row's vault family.
+type StallClocksReader interface {
+	For(vaultName string) ProgressStallClock
+}
+
 // StallClocks is the daemon's set of progress clocks, one per vault family.
 //
 // ⚠️ ONE clock per family, shared by that family's flagged tick and by the open
@@ -138,7 +143,7 @@ type StallClocks struct {
 // prefix, over the same state directory the family's tick persists its row set
 // in. A family whose state directory cannot be resolved keeps an in-memory
 // clock, which is the pre-existing behaviour for an unresolvable state dir.
-func NewStallClocks(families []FamilyConfig) *StallClocks {
+func NewStallClocks(families []FamilyConfig) StallClocksReader {
 	clocks := &StallClocks{byFamily: map[string]ProgressStallClock{}}
 	for _, family := range families {
 		name := vaultFamily(family.Vault.Name)
@@ -163,14 +168,6 @@ func (c *StallClocks) For(vaultName string) ProgressStallClock {
 		return nil
 	}
 	return c.byFamily[vaultFamily(vaultName)]
-}
-
-// ForFamily returns the clock for one family config.
-func (c *StallClocks) ForFamily(family FamilyConfig) ProgressStallClock {
-	if c == nil {
-		return nil
-	}
-	return c.For(family.Vault.Name)
 }
 
 // SinceRead returns when key's current stall clock started, without starting or
