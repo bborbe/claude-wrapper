@@ -107,7 +107,7 @@ def out(scripts_dir, out_dir):
     for label, block in blocks:
         for kind in ("task", "goal"):
             flag_rows.append({
-                "case": label, "kind": kind,
+                "case": label, "kind": kind, "block": block,
                 "scalar_flag_set_by": flag_provenance.scalar(block, "flag_set_by") if block is not None else None,
                 "scalar_absent": flag_provenance.scalar(block, "nope") if block is not None else None,
                 "flag_set": flag_provenance.flag_set(block, kind),
