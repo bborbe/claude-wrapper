@@ -45,26 +45,14 @@ release:
   # setting; `mode` is not.
   replace_existing_artifacts: true
 
-homebrew_casks:
-  - name: claude-wrapper
-    description: "Supervisor that spawns, drives and answers Claude Code sessions"
-    homepage: "https://github.com/bborbe/claude-wrapper"
-    repository:
-      owner: bborbe
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    commit_author:
-      name: goreleaser-bot
-      email: goreleaser@benjamin-borbe.de
-    # `install_steps` is emitted by goreleaser as Homebrew's `postflight_steps`
-    # stanza (Homebrew cask DSL, cask/dsl.rb builds it via InstallSteps), and
-    # `{{staged_path}}` is a valid install-step template token (install_steps.rb).
-    # This is the same shape vault-cli's cask uses and installs cleanly from. The
-    # binary is unsigned, so this strips the download quarantine and avoids a
-    # Gatekeeper "unidentified developer" prompt on first use.
-    hooks:
-      post:
-        install_steps: |
-          on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/claude-wrapper"], must_succeed: false
-          end
+# ⚠️ The Homebrew cask is published from bborbe/claude-supervisor now.
+#
+# The daemon's source moved there on 2026-12-08 and its releases are cut there, so
+# this repo must not touch bborbe/homebrew-tap: both ladders write the SAME
+# Casks/claude-wrapper.rb, and whichever released last won. Measured the day of the
+# move: claude-supervisor pushed v0.412.0 at 13:08:34Z and this repo overwrote it
+# with v0.94.6 fourteen seconds later, leaving the cask pointing at a release that
+# does not carry the merged code.
+#
+# Releases from this repo still cut a tag and attach assets — only the cask push is
+# retired. Remove this comment and the block returns if the move is ever reverted.
