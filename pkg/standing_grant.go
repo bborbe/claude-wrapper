@@ -249,6 +249,12 @@ func scopeHeadSafe(head string) bool {
 	if strings.Contains(head, "&&") || strings.Contains(head, "||") {
 		return false
 	}
+	// A pipe must never survive in the head: the splitter and the shell
+	// disagreeing on a quote boundary would otherwise release `… | grep "…"
+	// | rm …` as a single granted command.
+	if len(splitUnquoted(head, '|')) != 1 {
+		return false
+	}
 	for i := 0; i < len(head); i++ {
 		switch head[i] {
 		case ';', '&', '<':
@@ -289,6 +295,11 @@ func readOnlyFilter(segment string) bool {
 	if strings.ContainsAny(segment, "`;<>&") || strings.Contains(segment, "$(") {
 		return false
 	}
+	// A quoted pipe is a literal byte; an unquoted one means the splitter
+	// missed a boundary, so refuse rather than guess.
+	if len(splitUnquoted(segment, '|')) != 1 {
+		return false
+	}
 	fields := shellFields(segment)
 	if len(fields) == 0 {
 		return false
@@ -318,25 +329,33 @@ func filterFlagsAllowed(name string, args []string) bool {
 			return false
 		}
 	case "jq":
-		if hasAnyFlag(args, "-i", "--in-place") {
+		// `-f` loads a program from a file, like `-i` writes in place.
+		if hasAnyFlag(args, "-i", "--in-place", "-f", "--from-file", "--rawfile") {
 			return false
 		}
 	case "yq":
 		// mikefarah/yq spells it `--inplace`; jq-style `-i` is refused too.
-		if hasAnyFlag(args, "-i", "--in-place", "--inplace") {
+		if hasAnyFlag(args, "-i", "--in-place", "--inplace", "-f", "--from-file") {
 			return false
 		}
 	case "rg":
-		// `--pre` runs an arbitrary command per file.
-		if hasAnyFlag(args, "--pre") {
+		// `--pre` runs an arbitrary command per file; `-f` reads patterns
+		// from a file.
+		if hasAnyFlag(args, "--pre", "-f", "--file") {
+			return false
+		}
+	case "grep", "egrep", "fgrep":
+		// A pattern given by flag frees the operand slot for a FILE, so
+		// `grep -e PATTERN FILE` would read an arbitrary file.
+		if hasAnyFlag(args, "-e", "--regexp", "-f", "--file") {
 			return false
 		}
 	case "sed":
 		return sedIsStreaming(args)
 	}
-	// A file operand would read outside the approved action: the filters read
-	// their stdin, so only the pattern/script a filter requires is allowed.
-	return countOperands(name, args) <= maxOperands(name)
+	// The filters read their stdin: exactly the pattern/script the filter
+	// requires, never a file operand.
+	return countOperands(name, args) == maxOperands(name)
 }
 
 // maxOperands is how many non-flag operands a filter legitimately needs.
@@ -353,10 +372,10 @@ func maxOperands(name string) int {
 
 // filterValueFlags are the flags whose NEXT token is a value, not an operand.
 var filterValueFlags = map[string]map[string]bool{
-	"grep":   {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "--regexp": true},
-	"egrep":  {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "--regexp": true},
-	"fgrep":  {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "--regexp": true},
-	"rg":     {"-e": true, "-m": true, "-A": true, "-B": true, "-C": true, "-g": true},
+	"grep":   {"-m": true, "-A": true, "-B": true, "-C": true},
+	"egrep":  {"-m": true, "-A": true, "-B": true, "-C": true},
+	"fgrep":  {"-m": true, "-A": true, "-B": true, "-C": true},
+	"rg":     {"-m": true, "-A": true, "-B": true, "-C": true, "-g": true},
 	"head":   {"-n": true, "-c": true, "--lines": true, "--bytes": true},
 	"tail":   {"-n": true, "-c": true, "--lines": true, "--bytes": true},
 	"cut":    {"-c": true, "-f": true, "-d": true, "--output-delimiter": true},
@@ -451,6 +470,14 @@ func splitUnquoted(s string, sep byte) []string {
 		c := s[i]
 		if quote != 0 {
 			current.WriteByte(c)
+			// Inside double quotes bash lets a backslash escape the next
+			// byte; closing the quote early there leaves a real pipe in the
+			// head segment and releases an ungranted command.
+			if quote == '"' && c == '\\' && i+1 < len(s) {
+				i++
+				current.WriteByte(s[i])
+				continue
+			}
 			if c == quote {
 				quote = 0
 			}

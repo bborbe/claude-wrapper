@@ -193,6 +193,18 @@ var _ = ginkgo.Describe("a Bash standing grant is a command scope", func() {
 			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | grep -E x /etc/passwd"),
 		ginkgo.Entry("a fused fd duplication",
 			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts 2>&1rm"),
+		ginkgo.Entry("a grep pattern given by flag with a file",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | grep -e x /etc/passwd"),
+		ginkgo.Entry("a grep long-regexp pattern with a file",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | grep --regexp=x /etc/passwd"),
+		ginkgo.Entry("an rg pattern file",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | rg -f /tmp/patterns"),
+		ginkgo.Entry("a jq program file",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | jq -f /tmp/f"),
+		ginkgo.Entry("a yq program file",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | yq --from-file /tmp/f"),
+		ginkgo.Entry("an escaped quote hiding a pipe",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | grep \"\\\"\" | rm -rf /tmp/x"),
 	)
 
 	// SC4: the shape matches and only the tier guard can refuse — so this spec
