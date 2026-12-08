@@ -106,6 +106,11 @@ type Config struct {
 	// manager-wake.py, which types a wake prompt into the subject's manager pane.
 	// Empty disables the wake: the tick then only logs the change, as before.
 	WakeCmd []string
+	// SnapshotQuarantined reports that the tick moved an unparseable fleet
+	// snapshot aside and rebuilt it — the daemon wires it to an attention card.
+	// It is called once per quarantine, by the one process whose rename
+	// succeeded. Nil means the quarantine is named on stderr only.
+	SnapshotQuarantined func(ctx context.Context, quarantinedPath string) error
 }
 
 // outputDir is where this gate writes its own per-subject files.
