@@ -58,11 +58,11 @@ func (t *FlaggedTick) progressStalledHold(
 	//
 	// A read-only caller (the GET endpoint) must not spend that allowance: it
 	// reports the verdict the tick would reach and leaves the allowance intact.
-	if t.stallResumeDue(row.SessionID, dead) {
+	if t.stallResumeDue(ctx, row.SessionID, dead) {
 		if readOnly {
 			return "", false
 		}
-		t.rememberStallResume(row.SessionID)
+		t.rememberStallResume(ctx, row.SessionID)
 		t.logf("flagged-tick: %s row=%s — session ended without an exit record, allowing one resume",
 			reasonStallResume, row.Name)
 		return "", false
@@ -98,27 +98,32 @@ func (t *FlaggedTick) progressStalledHold(
 // The allowance is per session id, so a row that is resumed and then genuinely
 // stalls is held on its next session — the fix cannot be used to suppress the
 // gate forever.
-func (t *FlaggedTick) stallResumeDue(sessionID string, dead map[string]struct{}) bool {
+//
+// ⚠️ The allowance is PERSISTED. It used to live in an in-memory map, so a
+// daemon restart re-granted every spent allowance and a row could be excused
+// indefinitely by restarting. Persisting removes that re-grant; it does not
+// remove the grant, because a genuinely new session id still gets its own pass.
+func (t *FlaggedTick) stallResumeDue(
+	ctx context.Context, sessionID string, dead map[string]struct{},
+) bool {
 	if sessionID == "" {
 		return false
 	}
 	if _, ended := dead[sessionID]; ended {
 		return false
 	}
-	t.stallResumeMutex.Lock()
-	defer t.stallResumeMutex.Unlock()
-	return !t.stallResumed[sessionID]
+	return !t.stallResumeStoreFor(ctx).Spent(sessionID)
 }
 
 // rememberStallResume records that the session's one stall-free resume is spent.
-func (t *FlaggedTick) rememberStallResume(sessionID string) {
-	if sessionID == "" {
-		return
-	}
-	t.stallResumeMutex.Lock()
-	defer t.stallResumeMutex.Unlock()
-	if t.stallResumed == nil {
-		t.stallResumed = map[string]bool{}
-	}
-	t.stallResumed[sessionID] = true
+func (t *FlaggedTick) rememberStallResume(ctx context.Context, sessionID string) {
+	t.stallResumeStoreFor(ctx).Spend(sessionID)
+}
+
+// stallResumeStoreFor returns this tick's spent-allowance store, built once.
+func (t *FlaggedTick) stallResumeStoreFor(ctx context.Context) *stallResumeStore {
+	t.stallResumeOnce.Do(func() {
+		t.stallResume = newStallResumeStore(t.flaggedCacheDir(ctx))
+	})
+	return t.stallResume
 }

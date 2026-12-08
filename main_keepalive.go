@@ -44,6 +44,19 @@ func startTickJobs(
 	startKeepaliveIfEnabled(ctx, keepalive, registry, vaults, tabs, surface, stateDir, now)
 }
 
+// keepaliveAssemblyRetry bounds the retry after a failed keepalive assembly.
+//
+// Assembly reads the configured vaults through a `vault-cli config list` child
+// bounded by vaultListTimeout (2 s). That read is transiently slow right after a
+// daemon start — measured 2026-12-08: killed at the 2 s bound from the 05:55:13
+// start until 08:25, then healthy again at 08:25/08:40 — so giving up on the
+// first failure disables the whole keepalive leg (and the dead-worker resumer)
+// for the daemon's entire lifetime, long after the read recovers.
+const (
+	keepaliveAssemblyRetryInitial = 15 * time.Second
+	keepaliveAssemblyRetryMax     = 2 * time.Minute
+)
+
 // startKeepaliveIfEnabled assembles and starts the keepalive tick when the
 // -keepalive flag is set. Only the :18090 daemon sets it.
 func startKeepaliveIfEnabled(
@@ -59,12 +72,55 @@ func startKeepaliveIfEnabled(
 	if !enabled {
 		return
 	}
-	job, err := newKeepaliveJob(ctx, registry, vaults, tabs, surface, stateDir, now)
-	if err != nil {
-		log.Printf("WARNING: keepalive job assembly failed: %v", err)
-		return
+	go func() {
+		job := keepaliveAssemblyAttempts(
+			ctx,
+			func() (*pkg.KeepaliveJob, error) {
+				return newKeepaliveJob(ctx, registry, vaults, tabs, surface, stateDir, now)
+			},
+			waitOrDone,
+		)
+		if job != nil {
+			startKeepaliveJob(ctx, job)
+		}
+	}()
+}
+
+// keepaliveAssemblyAttempts assembles the job, retrying with capped backoff
+// until it succeeds or ctx ends. It returns nil when ctx ended first.
+//
+// The retry is the fix for the permanent-disable defect: one transient failure
+// at startup must not cost the daemon its keepalive leg for good.
+func keepaliveAssemblyAttempts(
+	ctx context.Context,
+	assemble func() (*pkg.KeepaliveJob, error),
+	wait func(context.Context, time.Duration) bool,
+) *pkg.KeepaliveJob {
+	backoff := keepaliveAssemblyRetryInitial
+	for {
+		job, err := assemble()
+		if err == nil {
+			return job
+		}
+		log.Printf("WARNING: keepalive job assembly failed: %v — retrying in %s", err, backoff)
+		if !wait(ctx, backoff) {
+			return nil
+		}
+		backoff *= 2
+		if backoff > keepaliveAssemblyRetryMax {
+			backoff = keepaliveAssemblyRetryMax
+		}
 	}
-	startKeepaliveJob(ctx, job)
+}
+
+// waitOrDone sleeps for d, returning false if ctx ended first.
+func waitOrDone(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
 }
 
 // startKeepaliveJob runs the keepalive tick as a background job, gated on the

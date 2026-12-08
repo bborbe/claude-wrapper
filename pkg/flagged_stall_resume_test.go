@@ -23,7 +23,10 @@ var _ = ginkgo.Describe("stall-free resume for a session with no exit record", f
 	ginkgo.BeforeEach(func() {
 		ctx = context.Background()
 		now = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-		tick = &FlaggedTick{}
+		// CacheDir must be set: the spent-allowance store persists beside the row
+		// cache, so a zero value would read and write the host's real state dir and
+		// leak an allowance from one run into the next.
+		tick = &FlaggedTick{CacheDir: ginkgo.GinkgoT().TempDir()}
 		row = FlaggedRow{
 			Kind:         "task",
 			Vault:        "v",
@@ -41,7 +44,7 @@ var _ = ginkgo.Describe("stall-free resume for a session with no exit record", f
 			for _, id := range dead {
 				ended[id] = struct{}{}
 			}
-			gomega.Expect(tick.stallResumeDue(sessionID, ended)).To(gomega.Equal(want))
+			gomega.Expect(tick.stallResumeDue(ctx, sessionID, ended)).To(gomega.Equal(want))
 		},
 		ginkgo.Entry("a session with no exit record", "s1", []string{}, true),
 		ginkgo.Entry("a session the ledger reports ended", "s1", []string{"s1"}, false),
@@ -49,9 +52,9 @@ var _ = ginkgo.Describe("stall-free resume for a session with no exit record", f
 	)
 
 	ginkgo.It("spends the allowance exactly once", func() {
-		gomega.Expect(tick.stallResumeDue("s1", map[string]struct{}{})).To(gomega.BeTrue())
-		tick.rememberStallResume("s1")
-		gomega.Expect(tick.stallResumeDue("s1", map[string]struct{}{})).To(gomega.BeFalse())
+		gomega.Expect(tick.stallResumeDue(ctx, "s1", map[string]struct{}{})).To(gomega.BeTrue())
+		tick.rememberStallResume(ctx, "s1")
+		gomega.Expect(tick.stallResumeDue(ctx, "s1", map[string]struct{}{})).To(gomega.BeFalse())
 	})
 
 	ginkgo.It("releases a stalled row once, then holds it on the next tick", func() {

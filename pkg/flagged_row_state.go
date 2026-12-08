@@ -116,7 +116,21 @@ type RowStateInput struct {
 	// `flag-provenance-unrecorded`, and counting them would inflate `broken` with
 	// rows the measure is not about. The population is FLAGGED rows only (SC1).
 	Unflagged bool
+	// StatedWait is the wait the row's last session declared in its closing text,
+	// already classified: non-empty means the session ended by naming something
+	// that can still change. It is the signal that separates a row waiting on the
+	// operator from one nothing will move.
+	StatedWait string
+	// WaitOnOperator is set with StatedWait when the named wait is the operator's
+	// move (a `pick —`, a `you run:`, a card), as opposed to another session, a PR
+	// or a date.
+	WaitOnOperator bool
 }
+
+// reasonStatedWait is the reason a row carries when its last session ended by
+// naming a wait. It is one token for both waiting states; which state it maps to
+// is decided by WaitOnOperator.
+const reasonStatedWait = "stated-wait"
 
 // ClassifyRowState maps one row to exactly one state, and names the reason.
 //
@@ -201,6 +215,17 @@ func classifyHeldRow(in RowStateInput) (RowState, string) {
 	}
 	if state, ok := classifyOpenRefusal(in.Reason); ok {
 		return state, in.Reason
+	}
+	// A session that ended by naming a wait has a named observable, so the row is
+	// waiting on it — not broken. This is the arm that fixes the misfiling the
+	// stall clock alone cannot see: a resumed session that closes with "blocked on
+	// your observation line" leaves the `# Progress` hash untouched, so the clock
+	// fires while the row is in fact waiting on the operator.
+	if in.StatedWait != "" {
+		if in.WaitOnOperator {
+			return RowStateWaitingOnOperator, reasonStatedWait
+		}
+		return RowStateWaiting, reasonStatedWait
 	}
 	// Everything else has no observable that can move it without an operator or a
 	// fix: `progress-stalled`, `caps refused`, `unconsidered`, `row budget`,
@@ -591,6 +616,25 @@ func (t *FlaggedTick) appendDeferredStates(
 	return entries
 }
 
+// sessionCloser returns the row's last session's closing text, or "".
+//
+// The store is resolved through sessionStore, never read off the field: main.go
+// wires no Sessions, so in the daemon the field is always nil and a direct read
+// would make every closer "" — the classification would silently never fire.
+// An unresolvable store still yields "" — the same fail-open direction every
+// other read here takes: no closer means the row keeps the verdict the tick's
+// own hold produced.
+func (t *FlaggedTick) sessionCloser(ctx context.Context, row FlaggedRow) string {
+	if row.SessionID == "" {
+		return ""
+	}
+	store := t.sessionStore(ctx)
+	if store == nil {
+		return ""
+	}
+	return LastCloser(filepath.Join(store.Dir(row.SessionID), sessionEventsName))
+}
+
 // rowStateIdentity is a row's identity in the count: its kind plus its key.
 func rowStateIdentity(kind, key string) string {
 	return kind + "\x00" + key
@@ -658,6 +702,15 @@ func (t *FlaggedTick) classifyRowStates(
 		if in.Reason == reasonBlocked {
 			in.BlockedNonTerminal = len(row.BlockedBy) > 0 && !row.BlockedUnresolvable
 			in.BlockedNeverClears = row.BlockedNeverClears
+		}
+		// A row with no live session and a hold reason is the only case the closer
+		// can settle, so it is the only case read: a live row is judged by its
+		// progress, and an eligible row is being opened.
+		if row.Kind == "task" && !in.Live && in.Reason != "" {
+			if onOperator, ok := ClassifyStatedWait(t.sessionCloser(ctx, row)); ok {
+				in.StatedWait = reasonStatedWait
+				in.WaitOnOperator = onOperator
+			}
 		}
 		state, reason := ClassifyRowState(in)
 		entries = append(entries, RowStateEntry{Kind: row.Kind, Key: key, State: state, Reason: reason})

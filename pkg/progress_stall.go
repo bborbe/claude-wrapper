@@ -95,6 +95,25 @@ func (p *progressStallTracker) StalledRead(key, hash string, now time.Time) bool
 	return now.Sub(stamp.Since) >= progressStallThreshold
 }
 
+// Reset clears key's clock, so the next tick that sees the row starts a fresh
+// window instead of inheriting one that predates the work now being done.
+//
+// A resume is not progress by itself, but it is the tick's own decision to give
+// the row another turn — and a clock that survives that decision can only fire
+// on it. Clearing the entry is what makes the new turn start at zero. The
+// `resume-churn` cap, not this clock, is what bounds a row that is resumed and
+// then does nothing, so this cannot be used to hold a dead row open forever.
+func (p *progressStallTracker) Reset(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.loadLocked()
+	if _, ok := p.mem[key]; !ok {
+		return
+	}
+	delete(p.mem, key)
+	p.persistLocked()
+}
+
 // SinceRead returns when key's current stall clock started, without starting or
 // restarting it. ok is false when no clock is running for this hash, so a caller
 // never invents a start time.

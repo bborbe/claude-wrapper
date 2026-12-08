@@ -582,12 +582,10 @@ type FlaggedTick struct {
 	// Empty is the daemon's normal state; the probe that measures the broken-count
 	// path sets one key so that path fires on its first failure.
 	OpenRetryDisabled map[string]bool
-	// stallResumeMutex guards stallResumed.
-	stallResumeMutex sync.Mutex
-	// stallResumed records, per session id, that the one stall-free resume for a
-	// session that ended without an exit record has been spent. Guarded by
-	// stallResumeMutex.
-	stallResumed map[string]bool
+	// stallResumeOnce and stallResume build the spent-allowance store lazily, so a
+	// fixture that never reaches the predicate never touches a state file.
+	stallResumeOnce sync.Once
+	stallResume     *stallResumeStore
 
 	// skippedMutex guards skipped.
 	skippedMutex sync.Mutex
@@ -1278,6 +1276,10 @@ func (t *FlaggedTick) nudgeRow(
 		return
 	}
 	t.rememberNudged(row.SessionID, now)
+	// A nudge is the same kind of fresh turn as a resume, so it clears the clock
+	// for the same reason: the row must be judged on what the nudged turn does,
+	// not on the clock it carried into it.
+	t.progressStallFor(ctx).Reset(row.Key())
 	result.Nudged = append(result.Nudged, row.Key())
 }
 
@@ -1542,6 +1544,12 @@ func (t *FlaggedTick) commitOpened(
 	if t.Parked != nil {
 		t.Parked.Opened(ctx, row)
 	}
+	// A resume gives the row a fresh turn, so it also gets a fresh stall window.
+	// Without this the clock the row inherited across the resume keeps running and
+	// fires the moment the new session stops being live — the re-stall the resume
+	// was meant to cure. Clearing here (and not in the gate) keeps the two facts
+	// together: the tick only clears what the tick itself opened.
+	t.progressStallFor(ctx).Reset(row.Key())
 	// Count this resume against the churn cap. The fingerprint is read from the row
 	// as the tick sees it, so a `# Progress` write that landed since the last resume
 	// restarts the count here rather than at the next gate.
