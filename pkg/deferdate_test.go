@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -87,7 +88,7 @@ var _ = ginkgo.Describe("defer date", func() {
 		ginkgo.It("matches the Python for every captured input", func() {
 			for _, row := range fixture.ParseDeferDate {
 				value := deferString(row.In)
-				parsed, ok, err := ParseDeferDate(value)
+				parsed, ok, err := ParseDeferDate(context.Background(), value)
 
 				switch {
 				case row.DateTime != nil:
@@ -110,7 +111,7 @@ var _ = ginkgo.Describe("defer date", func() {
 	ginkgo.Describe("Display", func() {
 		ginkgo.It("matches the Python for every captured input", func() {
 			for _, row := range fixture.Display {
-				gomega.Expect(Display(deferString(row.In))).
+				gomega.Expect(Display(context.Background(), deferString(row.In))).
 					To(gomega.Equal(row.Out), "input %q", deferString(row.In))
 			}
 		})
@@ -122,7 +123,7 @@ var _ = ginkgo.Describe("defer date", func() {
 				now, err := time.ParseInLocation("2006-01-02T15:04:05", row.Now, berlin)
 				gomega.Expect(err).NotTo(gomega.HaveOccurred())
 
-				status, at, stateErr := DeferState(deferString(row.In), now)
+				status, at, stateErr := DeferState(context.Background(), deferString(row.In), now)
 
 				gomega.Expect(string(status)).To(gomega.Equal(row.State), "input %q", deferString(row.In))
 				switch {
@@ -152,7 +153,7 @@ var _ = ginkgo.Describe("defer date", func() {
 				switch {
 				case strings.HasPrefix(row.In, "'"):
 					value := strings.Trim(row.In, "'")
-					at, err := AsNow(value)
+					at, err := AsNow(context.Background(), value)
 					gomega.Expect(err).NotTo(gomega.HaveOccurred(), "input %q", value)
 					gomega.Expect(at.Format(deferDisplayLayout)).
 						To(gomega.Equal(row.Out.ISO), "input %q", value)
@@ -160,7 +161,7 @@ var _ = ginkgo.Describe("defer date", func() {
 					var parts []int
 					gomega.Expect(json.Unmarshal([]byte(strings.ReplaceAll(row.In, " ", "")), &parts)).
 						To(gomega.Succeed())
-					at, err := AsNow(parts)
+					at, err := AsNow(context.Background(), parts)
 					gomega.Expect(err).NotTo(gomega.HaveOccurred(), "input %v", parts)
 					gomega.Expect(at.Format(deferDisplayLayout)).
 						To(gomega.Equal(row.Out.ISO), "input %v", parts)
@@ -170,7 +171,7 @@ var _ = ginkgo.Describe("defer date", func() {
 
 		ginkgo.It("passes a zoned time through unchanged", func() {
 			want := time.Date(2026, 12, 1, 10, 30, 0, 0, berlin)
-			at, err := AsNow(want)
+			at, err := AsNow(context.Background(), want)
 			gomega.Expect(err).NotTo(gomega.HaveOccurred())
 			gomega.Expect(at.Equal(want)).To(gomega.BeTrue())
 		})

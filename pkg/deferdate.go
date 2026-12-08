@@ -5,11 +5,13 @@
 package pkg
 
 import (
-	"fmt"
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bborbe/errors"
 )
 
 // This is a port of claude-supervisor's `scripts/defer-date.py`, and it keeps that
@@ -50,16 +52,16 @@ func cleanDeferValue(value string) string {
 // the value is unreadable — the two are different answers and the caller must not
 // collapse them. A date-only value, and a `00:00Z` midnight, resolve to LOCAL midnight,
 // which is what the vault's writers mean by them.
-func ParseDeferDate(value string) (time.Time, bool, error) {
+func ParseDeferDate(ctx context.Context, value string) (time.Time, bool, error) {
 	text := cleanDeferValue(value)
 	if text == "" {
 		return time.Time{}, false, nil
 	}
 	if match := deferDateOnlyPattern.FindStringSubmatch(text); match != nil {
-		return deferLocalMidnight(match, text)
+		return deferLocalMidnight(ctx, match, text)
 	}
 	if match := deferMidnightPattern.FindStringSubmatch(text); match != nil {
-		return deferLocalMidnight(match, text)
+		return deferLocalMidnight(ctx, match, text)
 	}
 	iso := text
 	if strings.HasSuffix(iso, "Z") || strings.HasSuffix(iso, "z") {
@@ -86,22 +88,22 @@ func ParseDeferDate(value string) (time.Time, bool, error) {
 			return parsed, true, nil
 		}
 	}
-	return time.Time{}, false, fmt.Errorf(
+	return time.Time{}, false, errors.Errorf(ctx,
 		"defer_date '%s' is not an ISO date or datetime", text)
 }
 
 // deferLocalMidnight mirrors `_local_midnight`, including Python's two validation
 // messages verbatim — they are operator-facing text, not internal detail.
-func deferLocalMidnight(match []string, text string) (time.Time, bool, error) {
+func deferLocalMidnight(ctx context.Context, match []string, text string) (time.Time, bool, error) {
 	year, _ := strconv.Atoi(match[1])
 	month, _ := strconv.Atoi(match[2])
 	day, _ := strconv.Atoi(match[3])
 	if month < 1 || month > 12 {
-		return time.Time{}, false, fmt.Errorf(
+		return time.Time{}, false, errors.Errorf(ctx,
 			"defer_date '%s' is not a valid date: month must be in 1..12, not %d", text, month)
 	}
 	if last := daysInMonth(year, month); day < 1 || day > last {
-		return time.Time{}, false, fmt.Errorf(
+		return time.Time{}, false, errors.Errorf(ctx,
 			"defer_date '%s' is not a valid date: day %d must be in range 1..%d for month %d in year %d",
 			text, day, last, month, year)
 	}
@@ -117,7 +119,7 @@ func daysInMonth(year, month int) int {
 // It accepts the shapes the Python accepted: a time.Time (a zone-less one is read as
 // local), a string, and a `[]int{year, month, day}`. The Python also took a `date`,
 // which in Go is simply a time.Time already carrying its own midnight.
-func AsNow(now interface{}) (time.Time, error) {
+func AsNow(ctx context.Context, now interface{}) (time.Time, error) {
 	switch value := now.(type) {
 	case nil:
 		return time.Now(), nil
@@ -130,18 +132,18 @@ func AsNow(now interface{}) (time.Time, error) {
 		if len(value) >= 3 {
 			return time.Date(value[0], time.Month(value[1]), value[2], 0, 0, 0, 0, time.Local), nil
 		}
-		return time.Time{}, fmt.Errorf("now has %d components, want at least 3", len(value))
+		return time.Time{}, errors.Errorf(ctx, "now has %d components, want at least 3", len(value))
 	case string:
-		parsed, ok, err := ParseDeferDate(value)
+		parsed, ok, err := ParseDeferDate(ctx, value)
 		if err != nil {
 			return time.Time{}, err
 		}
 		if !ok {
-			return time.Time{}, fmt.Errorf("empty now: '%s'", value)
+			return time.Time{}, errors.Errorf(ctx, "empty now: '%s'", value)
 		}
 		return parsed, nil
 	default:
-		return time.Time{}, fmt.Errorf("unsupported now type %T", now)
+		return time.Time{}, errors.Errorf(ctx, "unsupported now type %T", now)
 	}
 }
 
@@ -149,8 +151,8 @@ func AsNow(now interface{}) (time.Time, error) {
 //
 // The parsed instant is returned for `deferred` and `due`, and the parse error for
 // `invalid` — never a zero instant standing in for a failure.
-func DeferState(value string, now time.Time) (DeferStatus, time.Time, error) {
-	parsed, ok, err := ParseDeferDate(value)
+func DeferState(ctx context.Context, value string, now time.Time) (DeferStatus, time.Time, error) {
+	parsed, ok, err := ParseDeferDate(ctx, value)
 	if err != nil {
 		return DeferInvalid, time.Time{}, err
 	}
@@ -165,8 +167,8 @@ func DeferState(value string, now time.Time) (DeferStatus, time.Time, error) {
 
 // Display is what a reader is shown: `YYYY-MM-DD` for a day-granular defer, else the
 // ISO 8601 instant. An unreadable value displays as empty rather than echoing itself.
-func Display(value string) string {
-	parsed, ok, err := ParseDeferDate(value)
+func Display(ctx context.Context, value string) string {
+	parsed, ok, err := ParseDeferDate(ctx, value)
 	if err != nil || !ok {
 		return ""
 	}
