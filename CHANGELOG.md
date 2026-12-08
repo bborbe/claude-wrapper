@@ -12,7 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## v0.94.3
 
+## v0.94.4
+
 - fix: **the sweep gate memoises the frontmatter regexes it used to recompile per key per file.** `FMScalar`, `findScalarRest`, `findBlock` and `CheckboxCount` each built a pattern out of their argument and called `regexp.MustCompile` on every call, and a sweep pass calls them once per frontmatter field per task file over every subject. A 10 s CPU profile of the daemon on 2026-12-08 put **13.24 %** of samples in `regexp.Compile`, reached from `FMScalar` (69.31 %), `findBlock` (20.79 %) and `findScalarRest` (9.90 %). They now share a mutex-guarded map memo keyed by pattern string (`compiledCached`); the patterns are unchanged, so behaviour is unchanged, and the key vocabulary is the frontmatter field names and section headings — a bounded set. Change set: `pkg/sweepgate/task.go`, `pkg/sweepgate/task_cache_test.go`, `CHANGELOG.md`. Task: ab2d029e-619e-45f7-877c-95fc687d9a5f
+
+## v0.94.3
+
 - fix: **Stop now closes a session resumed as an interactive tab instead of answering "nothing to close".** A session resumed as a tab keeps the old headless child record (`state: exited`, `exit_code: -1`) while the harness registry lists the tab with a live pid, and `Stopper.closeChild` answered on the child record alone — so the operator's ⏹ Stop wrote the markers, cleared the flag, logged `result=closed`, and left the tab process running (measured 2026-12-08 08:33:59 on the throwaway task fixture: `detail="… had already ended (state exited, exit code -1): nothing to close"` while pid 15759 kept running). The exited branch now consults the harness registry: a live pid carrying the id falls through to close-worker.py, which resolves the pid and ends it; no live pid keeps `closed` and says so (`no live process carries this session id`); an unreadable registry answers `refused:liveness-unknown` rather than a false `closed`. Change set: `pkg/managerfleet/stop.go`, `pkg/managerfleet/stop_children_test.go`, `main_jobs.go`, `CHANGELOG.md`. Task: 4b081dbc-8235-429f-b0c4-302111da912f
 
 ## v0.94.2
