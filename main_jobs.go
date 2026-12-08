@@ -338,7 +338,36 @@ func sweepGateConfigFromFlags(flags sweepGateFlags) sweepgate.Config {
 	resolved.SiblingVaults = siblingVaultsFor(
 		vaults, vaultNameForPath(vaults, resolved.Vault), resolved.SessionProjectDir,
 	)
+	resolved.SnapshotQuarantined = snapshotQuarantinedCard(managerfleet.NewScriptCardPoster(
+		pkg.ExecScriptRunner{}, pkg.ScriptPython, expandHome(*attentionAskScriptFlag),
+	))
 	return resolved
+}
+
+// snapshotQuarantineProducer is the producer id the quarantine card is posted
+// under. The tick is a one-shot process with no session of its own, and the card
+// asks nothing (`ack`), so no session has to stay alive to poll an answer back.
+const snapshotQuarantineProducer = "claude-wrapper-sweep-gate"
+
+// snapshotQuarantinedCard returns the sweep gate's quarantine report: one card on
+// the operator's attention board naming the file that was moved aside.
+//
+// The dedup key is the quarantined file's own name, which carries the timestamp
+// of the quarantine — so a retry of the same quarantine is one card, and a second
+// corruption later is a new one.
+func snapshotQuarantinedCard(
+	cards managerfleet.CardPoster,
+) func(ctx context.Context, quarantinedPath string) error {
+	return func(ctx context.Context, quarantinedPath string) error {
+		return cards.Post(ctx, managerfleet.ParkCard{
+			DedupKey: "fleet-snapshot-corrupt:" + filepath.Base(quarantinedPath),
+			Payload: "The fleet snapshot did not parse. claude-wrapper moved it to " +
+				quarantinedPath + " and wrote a fresh one, so every stall counter " +
+				"restarted from zero for one round. The quarantined file is the " +
+				"evidence of what wrote it.",
+			SessionID: snapshotQuarantineProducer,
+		})
+	}
 }
 
 // readConfiguredVaults returns vault-cli's configured vaults, or nil when the
