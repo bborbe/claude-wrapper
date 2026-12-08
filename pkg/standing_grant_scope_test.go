@@ -205,7 +205,26 @@ var _ = ginkgo.Describe("a Bash standing grant is a command scope", func() {
 			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | yq --from-file /tmp/f"),
 		ginkgo.Entry("an escaped quote hiding a pipe",
 			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | grep \"\\\"\" | rm -rf /tmp/x"),
+		ginkgo.Entry("an abbreviated sort output flag",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | sort --out=/tmp/x"),
+		ginkgo.Entry("an abbreviated sort compress program",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | sort --compress-prog=rm"),
+		ginkgo.Entry("an abbreviated grep regexp flag",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | grep --rege=x /etc/passwd"),
+		ginkgo.Entry("a sort random source",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | sort --random-source=/etc/passwd"),
+		ginkgo.Entry("a sort files-from list",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | sort --files0-from=/tmp/x"),
+		ginkgo.Entry("a jq slurpfile",
+			"cd /repo/worktree && npx vitest run src/levels/level1-4.toolkit.test.ts | jq --slurpfile x /etc/shadow '$x'"),
 	)
+
+	// A stored scope that ends in a separator would match any following
+	// command by shape alone.
+	ginkgo.It("refuses a stored scope ending in a separator", func() {
+		writeGrant("cd /repo/worktree &&", "3030c01c")
+		gomega.Expect(release("cd /repo/worktree && npx vitest run x")).To(gomega.BeFalse())
+	})
 
 	// SC4: the shape matches and only the tier guard can refuse — so this spec
 	// fails if the release path stops consulting the guard.

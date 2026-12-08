@@ -194,6 +194,13 @@ func bashScopeMatches(stored string, live string) bool {
 	if stored == live {
 		return true
 	}
+	// A stored scope ending in a separator would match any following command
+	// by shape alone.
+	if strings.HasSuffix(stored, "&&") || strings.HasSuffix(stored, "||") ||
+		strings.HasSuffix(stored, "|") || strings.HasSuffix(stored, ";") ||
+		strings.HasSuffix(stored, "&") {
+		return false
+	}
 	if !strings.HasPrefix(live, stored) {
 		return false
 	}
@@ -325,12 +332,12 @@ var readOnlyFilters = map[string]bool{
 func filterFlagsAllowed(name string, args []string) bool {
 	switch name {
 	case "sort":
-		if hasAnyFlag(args, "-o", "--output", "--compress-program") {
+		if hasAnyFlag(args, "-o", "--output", "--compress-program", "--random-source", "--files0-from") {
 			return false
 		}
 	case "jq":
 		// `-f` loads a program from a file, like `-i` writes in place.
-		if hasAnyFlag(args, "-i", "--in-place", "-f", "--from-file", "--rawfile") {
+		if hasAnyFlag(args, "-i", "--in-place", "-f", "--from-file", "--rawfile", "--slurpfile", "--argfile") {
 			return false
 		}
 	case "yq":
@@ -421,8 +428,18 @@ func countOperands(name string, args []string) int {
 // hasAnyFlag reports whether any flag equals or extends one of the prefixes.
 func hasAnyFlag(flags []string, prefixes ...string) bool {
 	for _, flag := range flags {
+		name := flag
+		if i := strings.IndexByte(name, '='); i >= 0 {
+			name = name[:i]
+		}
 		for _, prefix := range prefixes {
 			if flag == prefix || strings.HasPrefix(flag, prefix) {
+				return true
+			}
+			// GNU accepts an unambiguous long-option abbreviation: `--out`
+			// is `--output`, `--compress-prog` is `--compress-program`.
+			if strings.HasPrefix(flag, "--") && strings.HasPrefix(prefix, "--") &&
+				strings.HasPrefix(prefix, name) {
 				return true
 			}
 		}
