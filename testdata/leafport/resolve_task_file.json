@@ -1,0 +1,76 @@
+{
+  "resolve": [
+    {
+      "ambiguous": [
+        "vault-a/tasks/Alpha.md",
+        "vault-b/tasks/Alpha.md"
+      ],
+      "in": "Alpha",
+      "path": ""
+    },
+    {
+      "ambiguous": [
+        "vault-a/tasks/Alpha.md",
+        "vault-b/tasks/Alpha.md"
+      ],
+      "in": "alpha",
+      "path": ""
+    },
+    {
+      "ambiguous": [
+        "vault-a/tasks/Alpha.md",
+        "vault-b/tasks/Alpha.md"
+      ],
+      "in": "ALPHA",
+      "path": ""
+    },
+    {
+      "ambiguous": [
+        "vault-a/tasks/Alpha.md",
+        "vault-b/tasks/Alpha.md"
+      ],
+      "in": "Alpha.md",
+      "path": ""
+    },
+    {
+      "ambiguous": [],
+      "in": "Delta",
+      "path": "vault-b/tasks/Delta.md"
+    },
+    {
+      "ambiguous": [],
+      "in": "Gamma Task",
+      "path": "vault-a/tasks/Gamma Task.md"
+    },
+    {
+      "ambiguous": [],
+      "in": "Gamma",
+      "path": ""
+    },
+    {
+      "ambiguous": [],
+      "in": "Goal One",
+      "path": "vault-a/goals/Goal One.md"
+    },
+    {
+      "ambiguous": [],
+      "in": "Some Long Goal Name Here",
+      "path": "vault-a/goals/Some Long Goal Name Here.md"
+    },
+    {
+      "ambiguous": [],
+      "in": "Missing",
+      "path": ""
+    },
+    {
+      "ambiguous": [],
+      "in": "",
+      "path": ""
+    },
+    {
+      "ambiguous": [],
+      "in": "Gamma Task.md",
+      "path": "vault-a/tasks/Gamma Task.md"
+    }
+  ]
+}

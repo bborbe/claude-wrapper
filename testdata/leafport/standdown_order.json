@@ -1,0 +1,129 @@
+{
+  "is_stopped": [
+    {
+      "block": "title: x\n",
+      "case": "absent",
+      "is_stopped": false
+    },
+    {
+      "block": "stopped: false\n",
+      "case": "false",
+      "is_stopped": false
+    },
+    {
+      "block": "stopped: true\n",
+      "case": "true-no-date",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: yes\n",
+      "case": "yes-no-date",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: on\n",
+      "case": "on-no-date",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: true\nstop_date: 2026-11-24T18:05:33+01:00\nflag: true\nflag_set_by: operator\nflag_set_at: 2026-11-24T19:36:58.408271+01:00\n",
+      "case": "true-date-operator-older",
+      "is_stopped": false
+    },
+    {
+      "block": "stopped: true\nstop_date: 2026-11-24T20:05:33+01:00\nflag: true\nflag_set_by: operator\nflag_set_at: 2026-11-24T19:36:58.408271+01:00\n",
+      "case": "true-date-operator-newer",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: true\nstop_date: 2026-11-24T19:36:58+01:00\nflag: true\nflag_set_by: operator\nflag_set_at: 2026-11-24T19:36:58+01:00\n",
+      "case": "true-date-tie",
+      "is_stopped": false
+    },
+    {
+      "block": "stopped: true\nstop_date: 2026-11-24T18:05:33+01:00\nflag: true\nflag_set_by: claude\nflag_set_at: 2026-11-24T19:36:58+01:00\n",
+      "case": "true-date-agent-flag",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: true\nstop_date: 2026-11-24T18:05:33+01:00\nflag: true\nflag_set_at: 2026-11-24T19:36:58+01:00\n",
+      "case": "true-date-no-set-by",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: true\nstop_date: 2026-11-24T18:05:33+01:00\nflag: true\nflag_set_by: operator\nflag_set_at: garbage\n",
+      "case": "true-bad-flag-instant",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: true\nstop_date: garbage\nflag: true\nflag_set_by: operator\nflag_set_at: 2026-11-24T19:36:58+01:00\n",
+      "case": "true-bad-stop-instant",
+      "is_stopped": true
+    },
+    {
+      "block": "stopped: true\nstop_date: 2026-11-24T18:05:33+01:00\nflag_set_by: operator\nflag_set_at: 2026-11-24T19:36:58+01:00\n",
+      "case": "true-no-flag-field",
+      "is_stopped": true
+    }
+  ],
+  "parse_instant": [
+    {
+      "in": null,
+      "out": null
+    },
+    {
+      "in": "",
+      "out": null
+    },
+    {
+      "in": "  ",
+      "out": null
+    },
+    {
+      "in": "2026-11-24T18:05:33+01:00",
+      "out": {
+        "iso": "2026-11-24T18:05:33+01:00",
+        "utcoffset": "1:00:00"
+      }
+    },
+    {
+      "in": "2026-11-24T18:05:33Z",
+      "out": {
+        "iso": "2026-11-24T18:05:33+00:00",
+        "utcoffset": "0:00:00"
+      }
+    },
+    {
+      "in": "2026-11-24T19:36:58.408271+01:00",
+      "out": {
+        "iso": "2026-11-24T19:36:58.408271+01:00",
+        "utcoffset": "1:00:00"
+      }
+    },
+    {
+      "in": "2026-11-24T18:05:33",
+      "out": {
+        "iso": "2026-11-24T18:05:33+01:00",
+        "utcoffset": "1:00:00"
+      }
+    },
+    {
+      "in": "garbage",
+      "out": null
+    },
+    {
+      "in": "'2026-11-24T18:05:33+01:00'",
+      "out": {
+        "iso": "2026-11-24T18:05:33+01:00",
+        "utcoffset": "1:00:00"
+      }
+    },
+    {
+      "in": "2026-11-24T18:05:33+01:00\n",
+      "out": {
+        "iso": "2026-11-24T18:05:33+01:00",
+        "utcoffset": "1:00:00"
+      }
+    }
+  ]
+}
