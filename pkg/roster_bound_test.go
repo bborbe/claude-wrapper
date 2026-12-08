@@ -111,6 +111,19 @@ func (c *countingTranscripts) State(
 	return &TranscriptState{}, nil
 }
 
+// Answered counts as a read like every other method here: the bound this fake
+// exists to prove is "one read per row", and a method that skipped the counter
+// would let a caller exceed it unnoticed.
+func (c *countingTranscripts) Answered(
+	context.Context,
+	string,
+	*string,
+	string,
+) (bool, error) {
+	c.count()
+	return false, nil
+}
+
 var _ = ginkgo.Describe("Roster enrichment bounds", func() {
 	var ctx context.Context
 
@@ -197,4 +210,17 @@ func (b *blockingTranscripts) State(
 ) (*TranscriptState, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
+}
+
+// Answered blocks on the same context as State: this fake exists to hold a read
+// open until the bound expires, and answering one question instantly while the
+// other hangs would let a caller pass a test it should have timed out of.
+func (b *blockingTranscripts) Answered(
+	ctx context.Context,
+	_ string,
+	_ *string,
+	_ string,
+) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
 }

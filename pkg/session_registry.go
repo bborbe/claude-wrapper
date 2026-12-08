@@ -313,6 +313,18 @@ type TranscriptReader interface {
 	// A nil or empty cwd means the registry did not list the session, so there is
 	// no transcript path to derive — nil state, nil error.
 	State(ctx context.Context, sessionID string, cwd *string) (*TranscriptState, error)
+	// Answered reports whether the transcript already carries a tool_result for
+	// toolUseID.
+	//
+	// It answers the one question a session record cannot: whether a park rebuilt
+	// from that record still describes an open prompt. The record says a question
+	// was open when the previous daemon died; the transcript says whether anything
+	// closed it since. Same read as State, asked about one specific call.
+	//
+	// A nil or empty cwd means there is no transcript path to derive, which is
+	// reported as false — the caller keeps the park, because "could not read" is
+	// never evidence that a gate is over.
+	Answered(ctx context.Context, sessionID string, cwd *string, toolUseID string) (bool, error)
 }
 
 // NewTranscriptReader creates a TranscriptReader.
@@ -494,6 +506,39 @@ func (t *transcriptReader) State(
 		}
 	}
 	return state, nil
+}
+
+// Answered reports whether the transcript already carries a tool_result for
+// toolUseID. See the interface for why a caller needs it.
+//
+// One forward pass over the same tail window State reads, stopping at the first
+// match: the result is a yes/no, so the newest answer is not more true than an
+// older one.
+func (t *transcriptReader) Answered(
+	ctx context.Context,
+	sessionID string,
+	cwd *string,
+	toolUseID string,
+) (bool, error) {
+	if toolUseID == "" {
+		return false, nil
+	}
+	records, err := t.tailLines(ctx, sessionID, cwd)
+	if err != nil {
+		return false, err
+	}
+	for _, record := range records {
+		var body messageBody
+		if json.Unmarshal(record.Message, &body) != nil {
+			continue
+		}
+		for _, block := range body.Content {
+			if block.Type == "tool_result" && block.ToolUseID == toolUseID {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // lastTextOf renders one assistant message's text blocks, or nil when it has none.

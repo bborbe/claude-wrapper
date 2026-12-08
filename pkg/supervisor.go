@@ -215,16 +215,17 @@ func NewSupervisorWithPolicy(
 	opts ...SupervisorOption,
 ) Supervisor {
 	s := &supervisor{
-		ctx:       ctx,
-		claudeBin: claudeBin,
-		now:       now,
-		selfURL:   selfURL,
-		store:     store,
-		mutex:     sync.RWMutex{},
-		sessions:  map[string]*child{},
-		pending:   NewPending(),
-		policy:    policy,
-		ledger:    policy.Ledger,
+		ctx:         ctx,
+		claudeBin:   claudeBin,
+		now:         now,
+		selfURL:     selfURL,
+		store:       store,
+		mutex:       sync.RWMutex{},
+		sessions:    map[string]*child{},
+		pending:     NewPending(),
+		policy:      policy,
+		ledger:      policy.Ledger,
+		transcripts: NewTranscriptReader(now),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -258,6 +259,12 @@ type supervisor struct {
 	// parkCauses reads what the record says happened to a park, so the timeout denial
 	// can name its cause. Nil yields an empty cause and the original sentence.
 	parkCauses ParkCauseReader
+	// transcripts reads a child's conversation from disk. It is what reconciles a
+	// park restored from a session record against the prompt that record described:
+	// the record says a question was open when the previous daemon died, the
+	// transcript says whether anything closed it since. Nil keeps every restored
+	// park, which is the behaviour before this field existed.
+	transcripts TranscriptReader
 	// store owns the durable half: the child's endpoints and the record that lets
 	// a successor find them.
 	store    SessionStore

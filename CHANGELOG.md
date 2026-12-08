@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+- fix: **a park restored after a restart no longer outlives the prompt it described.** `restoreAdoptedQuestion` rebuilt a park from the session record unconditionally, on the assumption that the child's permission tool was still polling for its answer. A park can also be settled while no daemon is watching — the harness answers the prompt itself, or the tool's release `DELETE` lands on the daemon that is stopping — and the rebuilt park then ran out its ORIGINAL deadline (`requestedAt + PermissionTimeout`), so `pending_permissions` listed a gate the child had already moved past (measured 2026-12-08 on gate `dnfc19wabg5s`: the call was settled at 13:01:30, the restored park was denied at 13:16:06 with `latency_ms` 1020017). The adopt path now asks the child's transcript whether a `tool_result` already carries the park's `tool_use_id` and clears a settled park instead of restoring it; a read that fails, a record with no `tool_use_id`, and a missing cwd all keep the park, because "could not read" is never evidence that a gate is over. Change set: `pkg/adopt.go`, `pkg/session_registry.go`, `pkg/supervisor.go`, `pkg/supervisor_options.go`, `pkg/adopt_park_test.go`, `pkg/roster_bound_test.go`, `CHANGELOG.md`. Task: ecdd2ee8-21fd-447a-9d6d-af40457fa29e
+
 ## v0.94.5
 
 - fix: **a failed lapse publish reports the child's stderr, not only its exit code.** `runScript` returned the exit code with a nil error on a non-zero exit and dropped the child's stderr, and `NewLapsePublisher` formatted only `publish exited %d`. The daemon therefore logged `publish exited 126` once a minute for 43 owed lapses with no way to recover the cause (2026-12-08, 06:08–06:17Z). `runScript` now returns stderr separately and the publisher reports `publish exited N: <stderr>`. Change set: `pkg/lapse_exec.go`, `pkg/lapse_exec_test.go`, `pkg/keepalive_script.go`, `CHANGELOG.md`. Task: 97b73562-e56b-45ab-ae47-efd2130de835

@@ -115,7 +115,7 @@ func (s *supervisor) Adopt(ctx context.Context) (AdoptReport, error) {
 			log.Printf("WARNING: adopt session %s: policy unavailable: %v", record.ID, policyErr)
 		}
 		c := s.adoptedChild(record, files, policy, currentStart)
-		adoptedQuestion := s.restoreAdoptedQuestion(record, c)
+		adoptedQuestion := s.restoreAdoptedQuestion(ctx, record, c)
 		s.mutex.Lock()
 		s.sessions[record.ID] = c
 		s.mutex.Unlock()
@@ -183,8 +183,17 @@ func (s *supervisor) adoptedChild(
 // died and registers it so a late answer is still deliverable.
 //
 // The tool that asked is a grandchild of the child, so it survived the restart
-// too and is still polling for its answer.
-func (s *supervisor) restoreAdoptedQuestion(record SessionRecord, c *child) *Question {
+// too and is still polling for its answer — that is the case this restore exists
+// for. It is not every case: a park can also be settled while no daemon is
+// watching (the harness answers the prompt itself, or the child's tool releases
+// it and its DELETE lands on the daemon that is stopping). Rebuilding that park
+// lists a gate the child has already moved past, so the record alone is not
+// enough to restore one — the transcript has to agree the call is still open.
+func (s *supervisor) restoreAdoptedQuestion(
+	ctx context.Context,
+	record SessionRecord,
+	c *child,
+) *Question {
 	if record.Question == nil {
 		return nil
 	}
@@ -196,8 +205,55 @@ func (s *supervisor) restoreAdoptedQuestion(record SessionRecord, c *child) *Que
 		// nothing, handing the verdict back to the tool.
 		question.Kind = AnswerKindPermission
 	}
+	if s.parkSettledWhileUnwatched(ctx, record, question) {
+		// The call already carries a result, so nothing is waiting on this park.
+		// Clearing the record here — rather than restoring the park and letting its
+		// original deadline deny it much later — is what keeps pending_permissions
+		// from listing a gate the child has moved past.
+		if err := s.persistQuestion(ctx, record.ID, nil); err != nil {
+			log.Printf(
+				"WARNING: clear settled park %s for %s failed: %v",
+				question.RequestID, record.ID, err,
+			)
+		}
+		return nil
+	}
 	c.session.Question = &question
 	c.session.Controls = []Control{ControlAnswer, ControlMessage}
 	s.pending.Register(question.RequestID, question)
 	return &question
+}
+
+// parkSettledWhileUnwatched reports whether a restored park's call already has a
+// result in the child's transcript.
+//
+// The transcript is the authority because it is the child's own record of what
+// happened while this daemon was not running: a tool_result carrying the park's
+// tool_use id means the prompt was settled, whichever layer settled it. That is
+// the same rule the roster derives state from — evidence from the stream, never
+// a timestamp — applied to the one question a session record cannot answer.
+//
+// Every failure direction keeps the park. A read that errors, a record with no
+// tool_use id, and a missing cwd are all "not settled": keeping a gate whose
+// state could not be read costs a ghost, while dropping one that was still open
+// would deny a live call — and the timeout still denies a restored park, so
+// keeping it is the direction that cannot fail open.
+func (s *supervisor) parkSettledWhileUnwatched(
+	ctx context.Context,
+	record SessionRecord,
+	question Question,
+) bool {
+	if s.transcripts == nil || question.ToolUseID == "" || record.Cwd == "" {
+		return false
+	}
+	cwd := record.Cwd
+	answered, err := s.transcripts.Answered(ctx, record.ID, &cwd, question.ToolUseID)
+	if err != nil {
+		log.Printf(
+			"WARNING: reconcile restored park %s for %s failed: %v",
+			question.RequestID, record.ID, err,
+		)
+		return false
+	}
+	return answered
 }
