@@ -99,13 +99,7 @@ time. The reader therefore accepts a live command when **all** of these hold:
   `&&`, `||`, `&`, `$(`, backtick, or `<` (here-strings and process
   substitution execute); `>` is accepted only as `>&1`, `>&2`, `>&-`, or the
   exact `>/dev/null` (`/dev/nullx` is a file);
-- every `|` segment is itself checked for `;`, `&`, `<`, `>`, `$(`, backtick,
-  then must be a read-only filter: `grep`/`egrep`/`fgrep`/`rg` (no `--pre`),
-  `head`, `tail`, `cut`, `sort` (no `-o`/`--output`/`--compress-program`),
-  `uniq`, `wc`, `tr`, `column`, `nl`, `rev`, `tac`, `jq` (no in-place), `yq`
-  (no `-i`/`--inplace`), `sed` only with `-n` and a print-range script
-  (`1,80p`) — never `w`/`e`. `awk`, `tee`, `xargs`, `sh`, `bash`, `curl` and
-  `rm` are not filters and are refused.
+- every `|` segment is itself checked for `;`, `&`, `<`, `>`, `$(`, backtick, then must be one of four filters in its ONE accepted form: `grep <pattern>` or `grep -E <pattern>`; `head` / `tail` with no argument or `-n <digits>`; `sed -n <print-range>` (`1,80p`). There is no other flag: no long option, no abbreviation, no bundled short option, no file operand. `sort`, `jq`, `yq`, `cut`, `awk`, `tee`, `xargs`, shells and `rm` are refused.
 
 Everything else is still checked after the match: the whole live command is
 re-classified through `permission-tier.py`, so an `operator`-tier call parks even

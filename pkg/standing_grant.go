@@ -293,17 +293,14 @@ func scopeHeadSafe(head string) bool {
 	return true
 }
 
-// readOnlyFilter reports whether one pipe segment only reads and formats. The
-// list is deliberate: `awk` can call `system()`, `tee` writes, `xargs` executes,
-// `sh`/`bash`/`curl`/`rm` are not filters at all.
+// readOnlyFilter reports whether one pipe segment is a filter a scope tail may
+// use. The set is deliberately tiny and each filter has ONE accepted form, so
+// there is no flag grammar to bypass — GNU long-option abbreviations, bundled
+// short options and attached operands all have nowhere to hide.
 func readOnlyFilter(segment string) bool {
-	// The separator check applies to EVERY segment, not just the first: a
-	// `| head && rm -rf x` would otherwise ride in on the allowlisted `head`.
 	if strings.ContainsAny(segment, "`;<>&") || strings.Contains(segment, "$(") {
 		return false
 	}
-	// A quoted pipe is a literal byte; an unquoted one means the splitter
-	// missed a boundary, so refuse rather than guess.
 	if len(splitUnquoted(segment, '|')) != 1 {
 		return false
 	}
@@ -311,90 +308,61 @@ func readOnlyFilter(segment string) bool {
 	if len(fields) == 0 {
 		return false
 	}
-	// A bare command name only: `/tmp/evil/head` or `./sed` would run an
-	// arbitrary local binary under an allowlisted basename.
-	name := fields[0]
-	if strings.Contains(name, "/") || !readOnlyFilters[name] {
+	if strings.Contains(fields[0], "/") || !readOnlyFilters[fields[0]] {
 		return false
 	}
-	return filterFlagsAllowed(name, fields[1:])
+	return filterArgsAllowed(fields[0], fields[1:])
 }
 
-// readOnlyFilters is the allowlist of commands that only read and format.
+// readOnlyFilters is the allowlist of filters a tail may pipe into.
 var readOnlyFilters = map[string]bool{
-	"grep": true, "egrep": true, "fgrep": true, "rg": true,
-	"head": true, "tail": true, "cut": true, "uniq": true, "wc": true,
-	"tr": true, "column": true, "nl": true, "rev": true, "tac": true,
-	"sort": true, "jq": true, "yq": true, "sed": true,
+	"grep": true, "head": true, "tail": true, "sed": true,
 }
 
-// filterFlagsAllowed refuses the flags that turn a filter into a writer.
-func filterFlagsAllowed(name string, args []string) bool {
+// filterArgsAllowed accepts exactly one documented form per filter.
+func filterArgsAllowed(name string, args []string) bool {
 	switch name {
-	case "sort":
-		if hasAnyFlag(args, "-o", "--output", "--compress-program", "--random-source", "--files0-from") {
-			return false
+	case "head", "tail":
+		return len(args) == 0 || (len(args) == 2 && args[0] == "-n" && digitsOnly(args[1]))
+	case "grep":
+		if len(args) == 2 && args[0] == "-E" {
+			return patternToken(args[1])
 		}
-	case "jq":
-		// `-f` loads a program from a file, like `-i` writes in place.
-		if hasAnyFlag(args, "-i", "--in-place", "-f", "--from-file", "--rawfile", "--slurpfile", "--argfile") {
-			return false
-		}
-	case "yq":
-		// mikefarah/yq spells it `--inplace`; jq-style `-i` is refused too.
-		if hasAnyFlag(args, "-i", "--in-place", "--inplace", "-f", "--from-file") {
-			return false
-		}
-	case "rg":
-		// `--pre` runs an arbitrary command per file; `-f` reads patterns
-		// from a file.
-		if hasAnyFlag(args, "--pre", "-f", "--file") {
-			return false
-		}
-	case "grep", "egrep", "fgrep":
-		// A pattern given by flag frees the operand slot for a FILE, so
-		// `grep -e PATTERN FILE` would read an arbitrary file.
-		if hasAnyFlag(args, "-e", "--regexp", "-f", "--file") {
-			return false
-		}
+		return len(args) == 1 && patternToken(args[0])
 	case "sed":
-		return sedIsStreaming(args)
-	}
-	// The filters read their stdin: exactly the pattern/script the filter
-	// requires, never a file operand.
-	return countOperands(name, args) == maxOperands(name)
-}
-
-// maxOperands is how many non-flag operands a filter legitimately needs.
-func maxOperands(name string) int {
-	switch name {
-	case "grep", "egrep", "fgrep", "rg", "jq", "yq":
-		return 1 // the pattern / filter expression
-	case "tr":
-		return 2 // SET1 SET2
+		if len(args) != 2 || args[0] != "-n" {
+			return false
+		}
+		return sedPrintScript.MatchString(strings.Trim(args[1], `'"`))
 	default:
-		return 0 // stdin only
+		return false
 	}
 }
 
-// filterValueFlags are the flags whose NEXT token is a value, not an operand.
-var filterValueFlags = map[string]map[string]bool{
-	"grep":   {"-m": true, "-A": true, "-B": true, "-C": true},
-	"egrep":  {"-m": true, "-A": true, "-B": true, "-C": true},
-	"fgrep":  {"-m": true, "-A": true, "-B": true, "-C": true},
-	"rg":     {"-m": true, "-A": true, "-B": true, "-C": true, "-g": true},
-	"head":   {"-n": true, "-c": true, "--lines": true, "--bytes": true},
-	"tail":   {"-n": true, "-c": true, "--lines": true, "--bytes": true},
-	"cut":    {"-c": true, "-f": true, "-d": true, "--output-delimiter": true},
-	"sort":   {"-k": true, "-t": true, "--key": true, "--field-separator": true},
-	"uniq":   {"-f": true, "-s": true, "-w": true, "--skip-fields": true, "--skip-chars": true, "--check-chars": true},
-	"column": {"-s": true, "-c": true, "--separator": true, "--output-width": true},
-	"nl":     {"-b": true, "-w": true, "-s": true, "-v": true, "-i": true},
-	"jq":     {"--arg": true, "--argjson": true},
+// digitsOnly reports whether s is a non-empty decimal number.
+func digitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
+
+// patternToken reports whether tok is a single non-flag pattern operand.
+func patternToken(tok string) bool {
+	return tok != "" && !strings.HasPrefix(tok, "-")
+}
+
+// sedPrintScript is the only sed program a read-only tail may run: a range
+// followed by `p` (`1,80p`, `$p`).
+var sedPrintScript = regexp.MustCompile(`^[0-9,$;]*p$`)
 
 // shellFields splits on whitespace outside quotes, so a quoted pattern with a
-// space stays one operand instead of inflating the count.
+// space stays one operand.
 func shellFields(s string) []string {
 	raw := splitUnquoted(strings.TrimSpace(s), ' ')
 	fields := make([]string, 0, len(raw))
@@ -405,77 +373,6 @@ func shellFields(s string) []string {
 	}
 	return fields
 }
-
-// countOperands counts the non-flag tokens, skipping each flag's value.
-func countOperands(name string, args []string) int {
-	values := filterValueFlags[name]
-	count := 0
-	expectValue := false
-	for _, arg := range args {
-		if expectValue {
-			expectValue = false
-			continue
-		}
-		if strings.HasPrefix(arg, "-") {
-			expectValue = values[arg]
-			continue
-		}
-		count++
-	}
-	return count
-}
-
-// hasAnyFlag reports whether any flag equals or extends one of the prefixes.
-func hasAnyFlag(flags []string, prefixes ...string) bool {
-	for _, flag := range flags {
-		name := flag
-		if i := strings.IndexByte(name, '='); i >= 0 {
-			name = name[:i]
-		}
-		for _, prefix := range prefixes {
-			if flag == prefix || strings.HasPrefix(flag, prefix) {
-				return true
-			}
-			// GNU accepts an unambiguous long-option abbreviation: `--out`
-			// is `--output`, `--compress-prog` is `--compress-program`.
-			if strings.HasPrefix(flag, "--") && strings.HasPrefix(prefix, "--") &&
-				strings.HasPrefix(prefix, name) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// sedIsStreaming reports whether sed was given -n and no in-place flag, the
-// only form that cannot write the file it reads.
-func sedIsStreaming(args []string) bool {
-	// `-e`/`-f` add further scripts after the first, and only the first was
-	// validated — `sed -n '1p' -e 'e rm -rf x'` executed the second.
-	if hasAnyFlag(args, "-i", "--in-place", "-e", "--expression", "-f", "--file") {
-		return false
-	}
-	if !hasAnyFlag(args, "-n") {
-		return false
-	}
-	if countOperands("sed", args) != 1 {
-		return false
-	}
-	// `sed -n 'w /tmp/x'` and `'e cmd'` still write and execute, so only a
-	// print-range script is accepted.
-	script := ""
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			continue
-		}
-		script = strings.Trim(arg, `'"`)
-	}
-	return sedPrintScript.MatchString(script)
-}
-
-// sedPrintScript is the only sed program a read-only tail may run: a range
-// followed by `p` (`1,80p`, `$p`).
-var sedPrintScript = regexp.MustCompile(`^[0-9,$;]*p$`)
 
 // splitUnquoted splits s on sep outside single and double quotes, so a regex
 // alternation inside `grep -E "a|b"` is not mistaken for a pipe.
