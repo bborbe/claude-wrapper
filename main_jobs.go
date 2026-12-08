@@ -430,6 +430,7 @@ func mountManagerDrive(
 			pkg.ScriptPython, closeWorkerScript,
 		),
 		Children:    children,
+		Registry:    registry,
 		LiveWorkers: liveWorkers,
 	}))
 

@@ -142,6 +142,14 @@ type Stopper struct {
 	// wrapper-spawned headless child `unknown-session-id`. Nil sends every close to
 	// Closer.
 	Children OwnChildren
+	// Registry answers whether a live process still carries a session id. A child
+	// record that reads exited is NOT proof the session is gone: a session resumed
+	// as an interactive tab keeps the old headless child record while the harness
+	// registry lists the tab with a live pid. When the registry lists the id live
+	// the close falls through to Closer (close-worker.py), which resolves the pid
+	// and closes it. Nil trusts the child record alone, which is the pre-fix
+	// behaviour.
+	Registry pkg.SessionRegistry
 	// LiveWorkers lists the live sessions a manager spawned (the spawn ledger's
 	// edge against the liveness verdicts). It is read before a wrapper-child
 	// manager is stopped, as close-worker.py's `live-workers` guard does. Nil skips
@@ -446,7 +454,9 @@ func joinOutput(output, stderr string) string {
 // guard semantics and tokens. handled is false for a session the child table does
 // not hold, which then goes to close-worker.py unchanged.
 //
-//   - exited → `closed`: the session already ended, nothing to close.
+//   - exited with no live registry pid → `closed`: the session already ended,
+//     nothing to close. Exited WITH a live registry pid falls through to
+//     close-worker.py — see closeExitedChild.
 //   - parked on a permission or question → `refused:gate-held`.
 //   - mid-turn (not idle, or a turn written and not closed) → `refused:busy-target`.
 //   - a manager (role `manager`, or a goal or topic page) with live workers →
@@ -467,8 +477,58 @@ func (s *Stopper) closeOwnChild(
 		// Not in the table (or unreadable): close-worker.py and its guards decide.
 		return "", "", false
 	}
+	if session.State == pkg.StateExited || session.ExitCode != nil {
+		return s.closeExitedChild(ctx, sessionID, session)
+	}
 	result, detail := s.closeChild(ctx, kind, sessionID, session)
 	return result, detail, true
+}
+
+// closeExitedChild answers a child record that reads exited, which is not by
+// itself proof the session is gone.
+//
+// A session resumed as an interactive tab keeps the old headless child record
+// (`state: exited`) while the harness registry lists the tab with a live pid.
+// Only the registry tells those apart: when it lists the id live, the close falls
+// through to close-worker.py (handled false), which resolves the pid and closes
+// it; when it does not, the record was right and there is nothing to close. A
+// registry that cannot be read refuses rather than answering "nothing to close"
+// on no evidence.
+func (s *Stopper) closeExitedChild(
+	ctx context.Context,
+	sessionID string,
+	session *pkg.Session,
+) (string, string, bool) {
+	if s.Registry == nil {
+		return StopClosed, alreadyEnded(sessionID, session), true
+	}
+	live, err := s.registryLive(ctx, sessionID)
+	if err != nil {
+		return StopRefusedLivenessUnknown, fmt.Sprintf(
+			"wrapper child %s reads exited and the session registry could not be read "+
+				"(%v); refusing to answer nothing-to-close on no evidence",
+			sessionID, err), true
+	}
+	if live {
+		return "", "", false
+	}
+	return StopClosed, alreadyEnded(sessionID, session) +
+		" (no live process carries this session id)", true
+}
+
+// registryLive reports whether the harness registry lists the session with a
+// live pid.
+func (s *Stopper) registryLive(ctx context.Context, sessionID string) (bool, error) {
+	entries, err := s.Registry.Live(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.SessionID == sessionID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // closeChild applies the guards to one child the table holds and stops it when
@@ -478,9 +538,6 @@ func (s *Stopper) closeChild(
 	kind, sessionID string,
 	session *pkg.Session,
 ) (string, string) {
-	if session.State == pkg.StateExited || session.ExitCode != nil {
-		return StopClosed, alreadyEnded(sessionID, session)
-	}
 	if question := session.Question; question != nil {
 		return StopRefusedGateHeld, fmt.Sprintf(
 			"wrapper child %s holds an unanswered %s (%s); closing it discards a "+

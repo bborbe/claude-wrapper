@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -39,6 +40,41 @@ var (
 // decoding, so a bare `null` reaches it as the four-character string "null".
 var yamlNulls = map[string]bool{"": true, "~": true, "null": true, "Null": true, "NULL": true}
 
+// keyedRe memoises the frontmatter patterns that are built from a key on every
+// call.
+//
+// FMScalar, findScalarRest, findBlock and CheckboxCount each compile a pattern
+// out of their argument, and a sweep pass calls them once per frontmatter field
+// per task file, over every subject. Compiling the same handful of patterns
+// hundreds of times a minute measured 13 % of the daemon's CPU in a 10 s
+// profile, so the compile is memoised here.
+//
+// The key vocabulary is the frontmatter field names and section headings — a
+// bounded set — so the cache cannot grow without bound.
+var (
+	keyedReMu sync.RWMutex
+	keyedRe   = map[string]*regexp.Regexp{}
+)
+
+// compiledCached compiles pattern once and returns the memoised regexp.
+func compiledCached(pattern string) *regexp.Regexp {
+	keyedReMu.RLock()
+	cached, ok := keyedRe[pattern]
+	keyedReMu.RUnlock()
+	if ok {
+		return cached
+	}
+
+	keyedReMu.Lock()
+	defer keyedReMu.Unlock()
+	if cached, ok := keyedRe[pattern]; ok {
+		return cached
+	}
+	compiled := regexp.MustCompile(pattern)
+	keyedRe[pattern] = compiled
+	return compiled
+}
+
 // SplitFrontmatter returns the frontmatter body, or false when there is none.
 func SplitFrontmatter(text string) (string, bool) {
 	m := frontmatterRe.FindStringSubmatch(text)
@@ -50,7 +86,7 @@ func SplitFrontmatter(text string) (string, bool) {
 
 // FMScalar reads one frontmatter scalar.
 func FMScalar(fm, key string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:\s*(.*)$`)
+	re := compiledCached(`(?m)^` + regexp.QuoteMeta(key) + `:\s*(.*)$`)
 	m := re.FindStringSubmatch(fm)
 	if m == nil {
 		return ""
@@ -201,7 +237,7 @@ func ProgressTail(text string) string {
 func CheckboxCount(text, section string) string {
 	body := text
 	if section != "" {
-		header := regexp.MustCompile(`(?m)^# ` + regexp.QuoteMeta(section) + `\s*\n`)
+		header := compiledCached(`(?m)^# ` + regexp.QuoteMeta(section) + `\s*\n`)
 		extracted, ok := cutSection(text, header, []string{"\n# "})
 		if !ok {
 			return "—"
@@ -442,7 +478,7 @@ func operatorFlagged(fm string) bool {
 
 // findScalarRest returns the raw text after `key:` on its own line.
 func findScalarRest(fm, key string) string {
-	re := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:(.*)$`)
+	re := compiledCached(`(?m)^` + regexp.QuoteMeta(key) + `:(.*)$`)
 	m := re.FindStringSubmatch(fm)
 	if m == nil {
 		return ""
@@ -452,7 +488,7 @@ func findScalarRest(fm, key string) string {
 
 // findBlock returns the indented block under `key:`, or "".
 func findBlock(fm, pattern, key string) string {
-	re := regexp.MustCompile(fmt.Sprintf(pattern, regexp.QuoteMeta(key)))
+	re := compiledCached(fmt.Sprintf(pattern, regexp.QuoteMeta(key)))
 	m := re.FindStringSubmatch(fm)
 	if m == nil {
 		return ""

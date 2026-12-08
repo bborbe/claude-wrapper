@@ -7,6 +7,9 @@ package managerfleet_test
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,6 +18,18 @@ import (
 	"github.com/bborbe/claude-wrapper/pkg"
 	"github.com/bborbe/claude-wrapper/pkg/managerfleet"
 )
+
+// registryWith writes ONE harness-registry entry into a fresh directory and
+// returns a SessionRegistry over it. A live entry carries this test process's
+// own pid; deadPID produces an entry the registry reads but does not count as
+// live — the shape of a session that has genuinely ended.
+func registryWith(sessionID string, pid int) pkg.SessionRegistry {
+	dir := GinkgoT().TempDir()
+	entry := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"status":"idle"}`, pid, sessionID)
+	Expect(os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", pid)), []byte(entry), 0o600)).
+		To(Succeed())
+	return pkg.NewSessionRegistry(dir)
+}
 
 // fakeChildren is the daemon's own child table: it holds the sessions it was
 // given and records every Stop.
@@ -82,15 +97,46 @@ var _ = Describe("Stopper on the daemon's own children", func() {
 		return last
 	}
 
-	It("answers closed for a child that already exited, without stopping or close-worker", func() {
+	It("answers closed for an exited child no live process carries, without stopping or close-worker", func() {
 		children.sessions["sid-child"] = &pkg.Session{
 			ID: "sid-child", State: pkg.StateExited, ExitCode: intPtr(0),
 		}
+		stopper.Registry = registryWith("sid-child", deadPID)
 		result := stop()
 		Expect(result.Result).To(Equal(managerfleet.StopClosed))
 		Expect(result.Detail).To(ContainSubstring("had already ended"))
+		Expect(result.Detail).To(ContainSubstring("no live process carries this session id"))
 		Expect(closeStep(result).OK).To(BeTrue())
 		Expect(closeStep(result).Output).To(ContainSubstring("had already ended"))
+		Expect(children.stopped).To(BeEmpty())
+		Expect(closer.closed).To(BeEmpty())
+	})
+
+	It("falls through to close-worker.py for an exited child a live process still carries", func() {
+		children.sessions["sid-child"] = &pkg.Session{
+			ID: "sid-child", State: pkg.StateExited, ExitCode: intPtr(0),
+		}
+		stopper.Registry = registryWith("sid-child", os.Getpid())
+		closer.refusal = ""
+		result := stop()
+		Expect(result.Result).To(Equal(managerfleet.StopClosed))
+		// The child record said exited, but a live pid carries the id: the close
+		// must reach close-worker.py, which resolves that pid and ends it. The
+		// child table's own Stop is never called — it would refuse `exited`.
+		Expect(closer.closed).To(Equal([]string{"sid-child"}))
+		Expect(children.stopped).To(BeEmpty())
+	})
+
+	It("refuses liveness-unknown when the child reads exited and the registry cannot be read", func() {
+		children.sessions["sid-child"] = &pkg.Session{
+			ID: "sid-child", State: pkg.StateExited, ExitCode: intPtr(0),
+		}
+		gone := GinkgoT().TempDir()
+		Expect(os.Remove(gone)).To(Succeed())
+		stopper.Registry = pkg.NewSessionRegistry(gone)
+		result := stop()
+		Expect(result.Result).To(Equal(managerfleet.StopRefusedLivenessUnknown))
+		Expect(result.Detail).To(ContainSubstring("could not be read"))
 		Expect(children.stopped).To(BeEmpty())
 		Expect(closer.closed).To(BeEmpty())
 	})

@@ -73,8 +73,8 @@ type BoardItem struct {
 	// operator board click, `manager` for a by-hand answer_permission. It is the
 	// only provenance the store exposes, so it is what lets `via` name the arm
 	// instead of the shared `wrapper` constant.
-	AnsweredBy string        `json:"answered_by"`
-	CreatedAt  string        `json:"created_at"`
+	AnsweredBy string `json:"answered_by"`
+	CreatedAt  string `json:"created_at"`
 	// RequestID is the permission gate this card's answer settled — the wrapper's
 	// own request id, not the store's item id. The store stamps it on the
 	// open → answered transition from the answer body, so it is absent while the
