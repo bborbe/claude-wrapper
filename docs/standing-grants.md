@@ -38,9 +38,10 @@ One file, one grant:
 }
 ```
 
-`key` is the filename stem. `tool` and `input` scope the grant to one call:
-`input` is the Bash command text for `Bash`, and the JSON of the tool input for
-every other tool. `card_id` is the attention card the operator answered.
+`key` is the filename stem. `tool` and `input` scope the grant: `input` is the
+Bash command **scope** for `Bash` (see § The Bash scope rule), and the exact
+JSON of the tool input for every other tool. `card_id` is the attention card the
+operator answered.
 
 ## What the park site does
 
@@ -54,8 +55,8 @@ decided in-process:
 
 For an escalating park the site:
 
-1. scans the store directory for a grant whose `tool` and `input` match this
-   call;
+1. scans the store directory for a grant whose `tool` matches and whose `input`
+   is this call's scope;
 2. re-runs `permission-tier.py` on the **live** call — the same classifier the
    answer surfaces use — and refuses to release an `operator`-tier verdict;
 3. answers the park `allow` and writes a `decided_by: standing-grant` record
@@ -77,13 +78,35 @@ today's path:
 - the `key` inside the file disagrees with the filename;
 - `card_id`, `tool` or `input` is empty;
 - the stored `tool` is not this call's tool, or the stored `input` is not this
-  call's input;
+  call's scope;
 - the live call classifies `operator` through `permission-tier.py`;
 - the tier guard is not wired (an unclassifiable call is never released).
 
 A grant is **call-scoped**: a stored grant for `plan-goal` releases nothing for
-an `execute-goal` call, and a grant whose `tool` or `input` disagrees with the
-live call is ignored with the entry left in place.
+an `execute-goal` call, and a grant whose `tool` disagrees — or whose `input` is
+not the live call's scope — is ignored with the entry left in place.
+
+## The Bash scope rule
+
+A `Bash` grant names an action the operator approved ("run npx vitest in the …
+worktree"), not one exact command line: the worker composes the command each
+time. The reader therefore accepts a live command when **all** of these hold:
+
+- it starts with the stored `input` at a word boundary (end, whitespace, or a
+  shell operator) — `git commit` covers `git commit -m x`, never `git commitment`;
+- between the end of that prefix and the first unquoted `|` there is no `;`,
+  `&&`, `||`, `&`, `$(`, backtick, or write redirect (`>` is accepted only as
+  `>&` or `>/dev/null`);
+- every `|` segment after that is a read-only filter: `grep`/`egrep`/`fgrep`/
+  `rg`, `head`, `tail`, `cut`, `sort` (no `-o`), `uniq`, `wc`, `tr`, `column`,
+  `nl`, `rev`, `tac`, `jq` (no in-place), `yq` (no `-i`), `sed` only with `-n`
+  and no `-i`. `awk`, `tee`, `xargs`, `sh`, `bash`, `curl` and `rm` are not
+  filters and are refused.
+
+Everything else is still checked after the match: the whole live command is
+re-classified through `permission-tier.py`, so an `operator`-tier call parks even
+when its shape fits the grant. A different command class or a different worktree
+is outside the scope by construction.
 
 ⚠️ **A grant never covers an operator-only action.** The live classification is
 re-run on every park, after the store read, so a hand-written store file cannot

@@ -151,17 +151,26 @@ func (g *StandingGrant) covers(question Question) bool {
 
 // standingGrantInputMatches compares the stored input against the live call.
 //
-// Bash stores the command text; every other tool stores the JSON of its input.
-// The JSON side is canonicalized on both ends before comparison, so a stored
-// `{"a": 1}` and a live `{"a":1}` are the same call — the store's writer and
-// this reader must not disagree on whitespace alone.
+// Bash stores a command SCOPE: the operator's grant card names an action ("run
+// npx vitest in the … worktree"), and the worker composes the exact command
+// each time — a different test file, a pipe into `grep`, a `2>&1` redirect. An
+// exact comparison therefore never matched the calls the grant was written for
+// (measured 2026-12-07: zero `decided_by: standing-grant` rows in the whole
+// log). The live command must start with the stored text at a word boundary,
+// and everything after it may only be the command's own arguments plus a pipe
+// into read-only filters — see `bashScopeMatches`.
+//
+// Every other tool stores the JSON of its input. The JSON side is canonicalized
+// on both ends before comparison, so a stored `{"a": 1}` and a live `{"a":1}`
+// are the same call — the store's writer and this reader must not disagree on
+// whitespace alone.
 func standingGrantInputMatches(stored string, question Question) bool {
 	if question.ToolName == "Bash" {
 		command, ok := question.Input["command"].(string)
 		if !ok {
 			return false
 		}
-		return stored == command
+		return bashScopeMatches(stored, command)
 	}
 	live, err := json.Marshal(question.Input)
 	if err != nil {
@@ -171,6 +180,179 @@ func standingGrantInputMatches(stored string, question Question) bool {
 		return canonical == string(live)
 	}
 	return stored == string(live)
+}
+
+// bashScopeMatches reports whether live is inside the scope the stored grant
+// approved: an exact match, or the stored text as a word-boundary prefix whose
+// remainder is the command's own arguments plus a pipe into read-only filters.
+func bashScopeMatches(stored string, live string) bool {
+	stored = strings.TrimSpace(stored)
+	live = strings.TrimSpace(live)
+	if stored == "" || live == "" {
+		return false
+	}
+	if stored == live {
+		return true
+	}
+	if !strings.HasPrefix(live, stored) {
+		return false
+	}
+	rest := live[len(stored):]
+	if rest == "" {
+		return true
+	}
+	if !shellBoundary(rest[0]) {
+		return false
+	}
+	return scopeTailAllowed(rest)
+}
+
+// shellBoundary reports whether c can follow a granted command without fusing
+// it into a different word (`git commit` must not cover `git commitment`).
+func shellBoundary(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', ';', '&', '|', '>', '<', ')':
+		return true
+	default:
+		return false
+	}
+}
+
+// scopeTailAllowed reports whether everything after the granted prefix stays
+// inside the action the operator approved: the command's own arguments, then a
+// pipe into read-only filters. Any separator, substitution or write is refused.
+func scopeTailAllowed(rest string) bool {
+	if strings.Contains(rest, "`") || strings.Contains(rest, "$(") {
+		return false
+	}
+	parts := splitUnquoted(rest, '|')
+	if !scopeHeadSafe(parts[0]) {
+		return false
+	}
+	for _, segment := range parts[1:] {
+		if !readOnlyFilter(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// scopeHeadSafe refuses a separator or a write between the granted prefix and
+// the first pipe. `2>&1` and `>/dev/null` are output redirections, not writes to
+// a file the caller chose.
+func scopeHeadSafe(head string) bool {
+	if strings.Contains(head, "&&") || strings.Contains(head, "||") {
+		return false
+	}
+	for i := 0; i < len(head); i++ {
+		switch head[i] {
+		case ';', '&':
+			return false
+		case '>':
+			if strings.HasPrefix(head[i:], ">&") {
+				i++
+				continue
+			}
+			if strings.HasPrefix(head[i:], ">/dev/null") {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// readOnlyFilter reports whether one pipe segment only reads and formats. The
+// list is deliberate: `awk` can call `system()`, `tee` writes, `xargs` executes,
+// `sh`/`bash`/`curl`/`rm` are not filters at all.
+func readOnlyFilter(segment string) bool {
+	fields := strings.Fields(strings.TrimSpace(segment))
+	if len(fields) == 0 {
+		return false
+	}
+	name := filepath.Base(fields[0])
+	if !readOnlyFilters[name] {
+		return false
+	}
+	return filterFlagsAllowed(name, fields[1:])
+}
+
+// readOnlyFilters is the allowlist of commands that only read and format.
+var readOnlyFilters = map[string]bool{
+	"grep": true, "egrep": true, "fgrep": true, "rg": true,
+	"head": true, "tail": true, "cut": true, "uniq": true, "wc": true,
+	"tr": true, "column": true, "nl": true, "rev": true, "tac": true,
+	"sort": true, "jq": true, "yq": true, "sed": true,
+}
+
+// filterFlagsAllowed refuses the flags that turn a filter into a writer.
+func filterFlagsAllowed(name string, flags []string) bool {
+	switch name {
+	case "sort":
+		return !hasAnyFlag(flags, "-o")
+	case "jq", "yq":
+		return !hasAnyFlag(flags, "-i", "--in-place")
+	case "sed":
+		return sedIsStreaming(flags)
+	default:
+		return true
+	}
+}
+
+// hasAnyFlag reports whether any flag equals or extends one of the prefixes.
+func hasAnyFlag(flags []string, prefixes ...string) bool {
+	for _, flag := range flags {
+		for _, prefix := range prefixes {
+			if flag == prefix || strings.HasPrefix(flag, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sedIsStreaming reports whether sed was given -n and no in-place flag, the
+// only form that cannot write the file it reads.
+func sedIsStreaming(flags []string) bool {
+	if hasAnyFlag(flags, "-i", "--in-place") {
+		return false
+	}
+	return hasAnyFlag(flags, "-n")
+}
+
+// splitUnquoted splits s on sep outside single and double quotes, so a regex
+// alternation inside `grep -E "a|b"` is not mistaken for a pipe.
+func splitUnquoted(s string, sep byte) []string {
+	segments := make([]string, 0, 2)
+	var current strings.Builder
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			current.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+			current.WriteByte(c)
+		case '\\':
+			current.WriteByte(c)
+			if i+1 < len(s) {
+				i++
+				current.WriteByte(s[i])
+			}
+		case sep:
+			segments = append(segments, current.String())
+			current.Reset()
+		default:
+			current.WriteByte(c)
+		}
+	}
+	return append(segments, current.String())
 }
 
 // canonicalJSON re-encodes a JSON document through `any`, which sorts object
