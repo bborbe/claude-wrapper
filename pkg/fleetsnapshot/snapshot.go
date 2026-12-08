@@ -28,11 +28,37 @@ package fleetsnapshot
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"os"
 	"path/filepath"
 
 	"github.com/bborbe/errors"
 )
+
+// ErrCorrupt marks a snapshot that exists and was read, but does not parse.
+//
+// It is separate from a read failure on purpose. A file that cannot be READ
+// (permission, I/O) may hold a perfectly good baseline, so the round must leave
+// it alone. A file that cannot be PARSED holds no baseline at all: refusing to
+// replace it protects nothing and blocks every later round, which is how one bad
+// write on 2026-12-08 stopped the store for hours. Callers test for it with
+// `errors.Is` and quarantine the file — see Quarantine.
+var ErrCorrupt = stderrors.New("fleet snapshot is corrupt")
+
+// corruptError carries the parser's own error under the ErrCorrupt marker and
+// renders both on ONE line: the callers log it, and the wrapper's log is read by
+// line.
+type corruptError struct {
+	cause error
+}
+
+func (e corruptError) Error() string {
+	return ErrCorrupt.Error() + ": " + e.cause.Error()
+}
+
+func (e corruptError) Is(target error) bool { return target == ErrCorrupt }
+
+func (e corruptError) Unwrap() error { return e.cause }
 
 // Entry is one session's row in the fleet snapshot.
 type Entry struct {
@@ -67,7 +93,9 @@ func Load(ctx context.Context, path string) (Snapshot, error) {
 	}
 	var snap Snapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
-		return empty, errors.Wrapf(ctx, err, "parse fleet snapshot %q failed", path)
+		return empty, errors.Wrapf(
+			ctx, corruptError{cause: err}, "parse fleet snapshot %q failed", path,
+		)
 	}
 	if snap.Sessions == nil {
 		snap.Sessions = map[string]Entry{}
@@ -88,6 +116,15 @@ func Load(ctx context.Context, path string) (Snapshot, error) {
 // its payload. The write is tmp + rename so a crash mid-write cannot truncate
 // the previous snapshot; a truncated file would read as an empty fleet and reset
 // every counter.
+//
+// ⚠️ **The temp file is unique per call, never a fixed name.** Every sweep-gate
+// subject ticks in its own process and each one persists this fleet-wide store,
+// seconds apart. With one shared `<path>.tmp`, two writers each write from
+// offset 0 and the tail of the longer document survives past the end of the
+// shorter one: a complete document followed by a stray `}`. That file was
+// renamed into place on 2026-12-08 08:47 and every later round refused to
+// replace it. The temp file is also parsed back before the rename, so what
+// lands is a document this call wrote whole.
 func Persist(ctx context.Context, path string, snap Snapshot, loadErr error) error {
 	if loadErr != nil {
 		return errors.Wrapf(ctx, loadErr,
@@ -109,13 +146,63 @@ func Persist(ctx context.Context, path string, snap Snapshot, loadErr error) err
 			return errors.Wrapf(ctx, err, "create fleet snapshot dir %q failed", dir)
 		}
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return errors.Wrapf(ctx, err, "write fleet snapshot temp %q failed", tmp)
+	tmp, err := writeTemp(ctx, path, raw)
+	if err != nil {
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return errors.Wrapf(ctx, err, "replace fleet snapshot %q failed", path)
 	}
 	return nil
+}
+
+// writeTemp writes raw to a uniquely named temp file beside path and returns its
+// name once the bytes on disk parse back. The temp file is removed on any
+// failure, so a refused write leaves nothing behind. A process killed between
+// the create and the rename does leave its temp file; nothing reads it and
+// nothing sweeps it.
+func writeTemp(ctx context.Context, path string, raw []byte) (string, error) {
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return "", errors.Wrapf(ctx, err, "create fleet snapshot temp for %q failed", path)
+	}
+	tmp := file.Name()
+	_, writeErr := file.Write(raw)
+	closeErr := file.Close()
+	if err := stderrors.Join(writeErr, closeErr); err != nil {
+		_ = os.Remove(tmp)
+		return "", errors.Wrapf(ctx, err, "write fleet snapshot temp %q failed", tmp)
+	}
+	written, err := os.ReadFile(tmp) //nolint:gosec // tmp is the file this call just created
+	if err != nil {
+		_ = os.Remove(tmp)
+		return "", errors.Wrapf(ctx, err, "read back fleet snapshot temp %q failed", tmp)
+	}
+	if !json.Valid(written) {
+		_ = os.Remove(tmp)
+		return "", errors.Errorf(ctx,
+			"refusing to replace the fleet snapshot: temp %q does not parse back", tmp)
+	}
+	return tmp, nil
+}
+
+// Quarantine moves a corrupt snapshot aside as `<path>.corrupt-<stamp>` and
+// returns the new name. The bytes are kept, not deleted: they are the only
+// evidence of what wrote them.
+//
+// An absent file returns "" with no error. Subjects tick in separate processes,
+// so several can find the same corrupt file in the same second; the rename is
+// atomic, exactly one of them moves it, and the others must read "already
+// quarantined" rather than a failure — that is also what makes the report one
+// per corruption instead of one per subject.
+func Quarantine(ctx context.Context, path string, stamp string) (string, error) {
+	quarantined := path + ".corrupt-" + stamp
+	if err := os.Rename(path, quarantined); err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", errors.Wrapf(ctx, err, "quarantine fleet snapshot %q failed", path)
+	}
+	return quarantined, nil
 }
