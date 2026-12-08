@@ -201,6 +201,11 @@ func bashScopeMatches(stored string, live string) bool {
 	if rest == "" {
 		return true
 	}
+	// A newline ends the command, so `stored + "\n" + anything` is a second
+	// command wearing the grant. Refuse multi-line calls outright.
+	if strings.ContainsAny(rest, "\n\r") {
+		return false
+	}
 	if !shellBoundary(rest[0]) {
 		return false
 	}
@@ -211,7 +216,7 @@ func bashScopeMatches(stored string, live string) bool {
 // it into a different word (`git commit` must not cover `git commitment`).
 func shellBoundary(c byte) bool {
 	switch c {
-	case ' ', '\t', '\n', ';', '&', '|', '>', '<', ')':
+	case ' ', '\t', ';', '&', '|', '>', '<', ')':
 		return true
 	default:
 		return false
@@ -246,17 +251,25 @@ func scopeHeadSafe(head string) bool {
 	}
 	for i := 0; i < len(head); i++ {
 		switch head[i] {
-		case ';', '&':
+		case ';', '&', '<':
+			// `&` only ever arrives here outside an accepted `>&N` duplication;
+			// `<` is a here-string or process substitution, both executable.
 			return false
 		case '>':
-			if strings.HasPrefix(head[i:], ">&") {
-				i++
-				continue
+			switch {
+			case strings.HasPrefix(head[i:], ">&1"),
+				strings.HasPrefix(head[i:], ">&2"),
+				strings.HasPrefix(head[i:], ">&-"):
+				i += 2
+			case strings.HasPrefix(head[i:], ">/dev/null"):
+				i += len(">/dev/null") - 1
+				if i+1 < len(head) && !shellBoundary(head[i+1]) {
+					// `/dev/nullx` is a file, not the null device.
+					return false
+				}
+			default:
+				return false
 			}
-			if strings.HasPrefix(head[i:], ">/dev/null") {
-				continue
-			}
-			return false
 		}
 	}
 	return true
@@ -266,6 +279,11 @@ func scopeHeadSafe(head string) bool {
 // list is deliberate: `awk` can call `system()`, `tee` writes, `xargs` executes,
 // `sh`/`bash`/`curl`/`rm` are not filters at all.
 func readOnlyFilter(segment string) bool {
+	// The separator check applies to EVERY segment, not just the first: a
+	// `| head && rm -rf x` would otherwise ride in on the allowlisted `head`.
+	if strings.ContainsAny(segment, "`;<>&") || strings.Contains(segment, "$(") {
+		return false
+	}
 	fields := strings.Fields(strings.TrimSpace(segment))
 	if len(fields) == 0 {
 		return false
@@ -289,9 +307,15 @@ var readOnlyFilters = map[string]bool{
 func filterFlagsAllowed(name string, flags []string) bool {
 	switch name {
 	case "sort":
-		return !hasAnyFlag(flags, "-o")
-	case "jq", "yq":
+		return !hasAnyFlag(flags, "-o", "--output", "--compress-program")
+	case "jq":
 		return !hasAnyFlag(flags, "-i", "--in-place")
+	case "yq":
+		// mikefarah/yq spells it `--inplace`; jq-style `-i` is refused too.
+		return !hasAnyFlag(flags, "-i", "--in-place", "--inplace")
+	case "rg":
+		// `--pre` runs an arbitrary command per file.
+		return !hasAnyFlag(flags, "--pre")
 	case "sed":
 		return sedIsStreaming(flags)
 	default:
@@ -317,8 +341,25 @@ func sedIsStreaming(flags []string) bool {
 	if hasAnyFlag(flags, "-i", "--in-place") {
 		return false
 	}
-	return hasAnyFlag(flags, "-n")
+	if !hasAnyFlag(flags, "-n") {
+		return false
+	}
+	// `sed -n 'w /tmp/x'` and `'e cmd'` still write and execute, so only a
+	// print-range script is accepted.
+	script := ""
+	for _, flag := range flags {
+		if strings.HasPrefix(flag, "-") {
+			continue
+		}
+		script = strings.Trim(flag, `'"`)
+		break
+	}
+	return sedPrintScript.MatchString(script)
 }
+
+// sedPrintScript is the only sed program a read-only tail may run: a range
+// followed by `p` (`1,80p`, `$p`, `1,5p;10p`).
+var sedPrintScript = regexp.MustCompile(`^[0-9,$;]*p$`)
 
 // splitUnquoted splits s on sep outside single and double quotes, so a regex
 // alternation inside `grep -E "a|b"` is not mistaken for a pipe.

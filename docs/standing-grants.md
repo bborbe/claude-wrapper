@@ -92,16 +92,20 @@ A `Bash` grant names an action the operator approved ("run npx vitest in the …
 worktree"), not one exact command line: the worker composes the command each
 time. The reader therefore accepts a live command when **all** of these hold:
 
-- it starts with the stored `input` at a word boundary (end, whitespace, or a
-  shell operator) — `git commit` covers `git commit -m x`, never `git commitment`;
+- it starts with the stored `input` at a word boundary (whitespace or a shell
+  operator) and carries no newline — `git commit` covers `git commit -m x`,
+  never `git commitment`, and a second line is a second command;
 - between the end of that prefix and the first unquoted `|` there is no `;`,
-  `&&`, `||`, `&`, `$(`, backtick, or write redirect (`>` is accepted only as
-  `>&` or `>/dev/null`);
-- every `|` segment after that is a read-only filter: `grep`/`egrep`/`fgrep`/
-  `rg`, `head`, `tail`, `cut`, `sort` (no `-o`), `uniq`, `wc`, `tr`, `column`,
-  `nl`, `rev`, `tac`, `jq` (no in-place), `yq` (no `-i`), `sed` only with `-n`
-  and no `-i`. `awk`, `tee`, `xargs`, `sh`, `bash`, `curl` and `rm` are not
-  filters and are refused.
+  `&&`, `||`, `&`, `$(`, backtick, or `<` (here-strings and process
+  substitution execute); `>` is accepted only as `>&1`, `>&2`, `>&-`, or the
+  exact `>/dev/null` (`/dev/nullx` is a file);
+- every `|` segment is itself checked for `;`, `&`, `<`, `>`, `$(`, backtick,
+  then must be a read-only filter: `grep`/`egrep`/`fgrep`/`rg` (no `--pre`),
+  `head`, `tail`, `cut`, `sort` (no `-o`/`--output`/`--compress-program`),
+  `uniq`, `wc`, `tr`, `column`, `nl`, `rev`, `tac`, `jq` (no in-place), `yq`
+  (no `-i`/`--inplace`), `sed` only with `-n` and a print-range script
+  (`1,80p`) — never `w`/`e`. `awk`, `tee`, `xargs`, `sh`, `bash`, `curl` and
+  `rm` are not filters and are refused.
 
 Everything else is still checked after the match: the whole live command is
 re-classified through `permission-tier.py`, so an `operator`-tier call parks even
