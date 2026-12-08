@@ -146,9 +146,15 @@ func stallPayload(row FlaggedRow) string {
 }
 
 // progressStallFor builds the stall clock once per tick, over the same state
-// directory the row cache uses, so the clock survives a restart.
-func (t *FlaggedTick) progressStallFor(ctx context.Context) *progressStallTracker {
+// directory the row cache uses, so the clock survives a restart. A daemon
+// supplies the family's shared clock instead, so the open executor's reset
+// lands on the instance this tick reads.
+func (t *FlaggedTick) progressStallFor(ctx context.Context) ProgressStallClock {
 	t.progressStallOnce.Do(func() {
+		if t.Stall != nil {
+			t.progressStall = t.Stall
+			return
+		}
 		t.progressStall = newProgressStallTracker(t.flaggedCacheDir(ctx))
 	})
 	return t.progressStall

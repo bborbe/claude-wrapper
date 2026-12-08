@@ -114,6 +114,65 @@ func (p *progressStallTracker) Reset(key string) {
 	p.persistLocked()
 }
 
+// ProgressStallClock is a row's progress clock: the read half the flagged tick
+// judges a row by, and the Reset every resume path calls.
+type ProgressStallClock interface {
+	Stalled(key, hash string, now time.Time) bool
+	StalledRead(key, hash string, now time.Time) bool
+	SinceRead(key, hash string, now time.Time) (time.Time, bool)
+	Reset(key string)
+}
+
+// StallClocks is the daemon's set of progress clocks, one per vault family.
+//
+// ⚠️ ONE clock per family, shared by that family's flagged tick and by the open
+// executor. Two trackers over one progress-stall.json lose updates: each keeps
+// the whole map in memory and persists all of it, so a key the executor deleted
+// is written straight back by the tick's next persist and the reset looks
+// applied for less than one tick. Sharing the instance is what makes it hold.
+type StallClocks struct {
+	byFamily map[string]ProgressStallClock
+}
+
+// NewStallClocks builds one progress clock per vault family, keyed by family
+// prefix, over the same state directory the family's tick persists its row set
+// in. A family whose state directory cannot be resolved keeps an in-memory
+// clock, which is the pre-existing behaviour for an unresolvable state dir.
+func NewStallClocks(families []FamilyConfig) *StallClocks {
+	clocks := &StallClocks{byFamily: map[string]ProgressStallClock{}}
+	for _, family := range families {
+		name := vaultFamily(family.Vault.Name)
+		if name == "" {
+			continue
+		}
+		if _, ok := clocks.byFamily[name]; ok {
+			continue
+		}
+		dir, _, err := StateDirs(family.StateDir)
+		if err != nil {
+			dir = ""
+		}
+		clocks.byFamily[name] = newProgressStallTracker(dir)
+	}
+	return clocks
+}
+
+// For returns the clock for a vault name, or nil when that vault has none.
+func (c *StallClocks) For(vaultName string) ProgressStallClock {
+	if c == nil {
+		return nil
+	}
+	return c.byFamily[vaultFamily(vaultName)]
+}
+
+// ForFamily returns the clock for one family config.
+func (c *StallClocks) ForFamily(family FamilyConfig) ProgressStallClock {
+	if c == nil {
+		return nil
+	}
+	return c.For(family.Vault.Name)
+}
+
 // SinceRead returns when key's current stall clock started, without starting or
 // restarting it. ok is false when no clock is running for this hash, so a caller
 // never invents a start time.

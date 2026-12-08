@@ -951,8 +951,7 @@ func startFleetFaces(
 	daemonVault string,
 	sweepVaultPath string,
 ) {
-	now := libtime.NewCurrentDateTime()
-	registry := pkg.NewSessionRegistry("")
+	now, registry := libtime.NewCurrentDateTime(), pkg.NewSessionRegistry("")
 	heartbeats := pkg.NewHeartbeatClient(attentionURL, nil)
 	startBoardDelivery(supervisor, decider, attentionURL)
 	a2aManager := newA2AManager(ctx)
@@ -984,9 +983,8 @@ func startFleetFaces(
 		roster, supervisor, ledger, decider, attentionURL, a2aManager, tabSpawner,
 		vaults, ownVault, tabs, now, caps, registry, locks, openPaths,
 	)
-	// Mounted before the MCP face so open_rows is wired when it starts serving;
-	// the executor is shared with the flagged tick so both route one way.
-	openExecutor := mountOpenSurface(mux, rosterServer, tabs, registry, vaults, caps, ledger, now, openPaths)
+	openExecutor, stalls := mountOpenSurface(mux, rosterServer, tabs, registry, vaults,
+		caps, ledger, now, openPaths, families)
 	mux.Handle("/supervisor/mcp", rosterServer)
 	mux.Handle("/api/1.0/reload-fleet", handler.ReloadFleet(rosterServer))
 	mux.Handle("/api/1.0/fleet-slash-command", handler.FleetSlashCommand(rosterServer))
@@ -1016,7 +1014,7 @@ func startFleetFaces(
 			family.Vault,
 			family.StateDir,
 			family.Interval,
-			attentionURL,
+			attentionURL, stalls.ForFamily(family),
 		)
 	}, ledger, registry, now)
 
@@ -1214,7 +1212,12 @@ func mountOpenSurface(
 	ledger pkg.LedgerReader,
 	now libtime.CurrentDateTimeGetter,
 	paths openScriptPaths,
-) pkg.OpenExecutor {
+	families []pkg.FamilyConfig,
+) (pkg.OpenExecutor, *pkg.StallClocks) {
+	// One progress clock per family, shared by that family's flagged tick and by
+	// the open executor: a resume through either must clear the same instance, or
+	// the other's in-memory copy writes the cleared entry straight back.
+	stalls := pkg.NewStallClocks(families)
 	opener := pkg.NewOpenTabOpener(
 		tabs, registry, vaults, caps, ledger, pkg.ExecScriptRunner{}, now,
 		paths.managerLauncher, paths.topicSpawn,
@@ -1238,12 +1241,13 @@ func mountOpenSurface(
 		Park:             pkg.NewSweepGateParkReader("", now),
 		Scripts:          pkg.ExecScriptRunner{},
 		AnswerPathScript: paths.answerPath,
+		Stall:            stalls,
 	})
 	surface := &pkg.OpenSurface{Executor: executor, Vaults: vaults}
 	rosterServer.Open = surface
 	// The REST half of the one open operation; contract: docs/open-endpoint.md.
 	mux.Handle("/api/1.0/open", handler.Open(surface))
-	return executor
+	return executor, stalls
 }
 
 // newA2AManager builds the A2A spawn targets: docker and k8s workers, created on

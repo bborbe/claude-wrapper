@@ -569,6 +569,7 @@ func newFlaggedTick(
 	stateDir string,
 	interval time.Duration,
 	attentionURL string,
+	stall pkg.ProgressStallClock,
 ) *pkg.FlaggedTick {
 	tick := &pkg.FlaggedTick{
 		// The index owns the predicate now: the tick asks vault-api which rows are
@@ -605,6 +606,10 @@ func newFlaggedTick(
 		OwnVault: ownVault,
 		Parked:   parked,
 		CacheDir: stateDir,
+		// The family's shared progress clock: the open executor clears the same
+		// instance on a resume, so a reset cannot be undone by this tick's next
+		// in-memory persist.
+		Stall:    stall,
 		Now:      now,
 		Interval: interval,
 		// A probe can switch the transient retry off for one row, so the

@@ -519,10 +519,14 @@ type FlaggedTick struct {
 	// ProjectsDir is the Claude Code projects dir the liveness classifier reads the
 	// transcript mtime from. Empty resolves to ~/.claude/projects.
 	ProjectsDir string
+	// Stall is the progress clock this tick judges rows by. The daemon sets it to
+	// the family's shared clock, so a resume through the open executor clears the
+	// same instance the tick reads. Nil builds one lazily over CacheDir.
+	Stall ProgressStallClock
 	// progressStallOnce and progressStall build the stall clock lazily, so a
 	// fixture that never reaches the predicate never touches a state file.
 	progressStallOnce sync.Once
-	progressStall     *progressStallTracker
+	progressStall     ProgressStallClock
 	// stallEscalatedOnce and stallEscalated remember which stall episodes have
 	// already been carded, so the board is asked once per episode rather than once
 	// per tick. In-process only; the board lookup is the cross-restart guarantee.

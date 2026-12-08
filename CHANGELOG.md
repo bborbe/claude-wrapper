@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+- fix: **a resume through the open endpoint clears the row's stall clock.** `pkg/flagged_tick.go` resets the clock in `commitOpened` and `nudgeRow`, but `pkg/open_executor.go` — the third resume path, reached by `OpenTick` and by `POST /api/1.0/open` — never did. Measured 2026-12-08: `4ba5b6a8` and `1d64f08a` were resumed at 11:17:26 / 11:17:41 with `branch=resume path=headless` and kept `since` values of 2026-12-03T23:47:29 and 2026-12-04T07:49:11, so the next tick judged them stalled on a window that predated the resume and opened them again; the count could not drain. `applySpawn` now clears the resumed session's entry after a spawn that actually happened, on both the headless and tab paths. The clock is ONE instance per vault family, shared by that family's tick and the executor (`pkg.StallClocks`), because two trackers over one `progress-stall.json` persist their whole in-memory map and would write a cleared entry straight back. Change set: `pkg/open_executor.go`, `pkg/progress_stall.go`, `pkg/flagged_tick.go`, `pkg/flagged_tick_stall_escalation.go`, `main.go`, `main_jobs.go`, `pkg/open_resume_stall_test.go`, `CHANGELOG.md`. Task: 4b18b2d9-cb41-41e6-a627-e29cac9633fe
+
 ## v0.94.5
 
 - fix: **a failed lapse publish reports the child's stderr, not only its exit code.** `runScript` returned the exit code with a nil error on a non-zero exit and dropped the child's stderr, and `NewLapsePublisher` formatted only `publish exited %d`. The daemon therefore logged `publish exited 126` once a minute for 43 owed lapses with no way to recover the cause (2026-12-08, 06:08–06:17Z). `runScript` now returns stderr separately and the publisher reports `publish exited N: <stderr>`. Change set: `pkg/lapse_exec.go`, `pkg/lapse_exec_test.go`, `pkg/keepalive_script.go`, `CHANGELOG.md`. Task: 97b73562-e56b-45ab-ae47-efd2130de835

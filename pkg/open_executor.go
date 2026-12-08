@@ -66,8 +66,19 @@ type OpenExecutorDeps struct {
 	// Scripts runs the answer-path probe.
 	Scripts          ScriptRunner
 	AnswerPathScript string
+	// Stall resolves the progress clock a resume must clear. It is the SAME
+	// instance the row's vault family tick reads, so the reset is not undone by
+	// the tick's next write. Nil is legal — a test that does not exercise the
+	// clock gets no reset, and a daemon that cannot resolve its state dir keeps
+	// the pre-existing behaviour rather than inventing a location.
+	Stall StallClocksReader
 	// Logf receives the per-row log line and every WARNING; nil means log.Printf.
 	Logf func(format string, args ...any)
+}
+
+// StallClocksReader resolves the progress clock for a row's vault family.
+type StallClocksReader interface {
+	For(vaultName string) ProgressStallClock
 }
 
 // NewOpenExecutor creates the open executor.
@@ -399,15 +410,56 @@ func (e *openExecutor) applySpawn(
 	mode openCallerMode,
 	callerSessionID string,
 ) OpenVerdict {
+	var verdict OpenVerdict
 	switch decision.Verdict.Path {
 	case OpenPathHeadless:
-		return e.openHeadlessRow(ctx, sideCtx, row, decision, mode, callerSessionID)
+		verdict = e.openHeadlessRow(ctx, sideCtx, row, decision, mode, callerSessionID)
 	case OpenPathTab:
-		return e.openTabRow(
+		verdict = e.openTabRow(
 			ctx, sideCtx, vault, row, page, decision, mode, callerSessionID,
 		)
+	default:
+		return decision.Verdict
 	}
-	return decision.Verdict
+	e.resetResumedClock(row, decision, verdict)
+	return verdict
+}
+
+// resetResumedClock clears the resumed row's progress clock.
+//
+// The open endpoint is a resume path outside the flagged tick. Before this, a
+// row resumed here kept the `since` it already had, so the next tick judged it
+// stalled on a window that predated the new turn and resumed it again — the row
+// never left the `progress-stalled` set. The tick's own commitOpened/nudgeRow
+// already reset; this is the same reset, on the third resume path, through the
+// same clock instance.
+//
+// Only a RESUME that actually spawned is cleared. A create starts a session
+// that has no clock, and a refused verdict spawned nothing — its SessionID still
+// carries the id it WOULD have resumed, so the refusal is read from Branch, not
+// from an empty id.
+func (e *openExecutor) resetResumedClock(
+	row OpenRow,
+	decision OpenDecision,
+	verdict OpenVerdict,
+) {
+	if e.deps.Stall == nil || decision.Resume == "" {
+		return
+	}
+	if verdict.Branch == OpenBranchRefused {
+		return
+	}
+	clock := e.deps.Stall.For(row.Vault)
+	if clock == nil {
+		return
+	}
+	// The stale window is keyed by the session that was resumed. A resume that
+	// came back with a different session id clears both, so neither key can keep
+	// an inherited clock.
+	clock.Reset(decision.Resume)
+	if verdict.SessionID != "" && verdict.SessionID != decision.Resume {
+		clock.Reset(verdict.SessionID)
+	}
 }
 
 // openHeadlessRow probes (request mode), writes back, then spawns headless.
