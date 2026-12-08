@@ -436,6 +436,10 @@ type transcriptRecord struct {
 	Type      string          `json:"type"`
 	Timestamp string          `json:"timestamp"`
 	Message   json.RawMessage `json:"message"`
+	// Result is a completed turn's final text, carried only by a `result` event.
+	// LastCloser reads it as the fallback when no assistant record in the tail
+	// carries text; assistant text always takes precedence.
+	Result string `json:"result"`
 }
 
 // messageBody is the part of a message this package reads.

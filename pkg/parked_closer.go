@@ -87,41 +87,69 @@ var (
 // LastCloser returns the session's last closer text from its event stream, or
 // "".
 //
-// Only the LAST assistant record is considered: a tool-only record there yields
-// "", deliberately unlike LastAssistantText, which walks backwards. A missing,
-// unreadable or undecodable file yields "" rather than an error — no closer
-// means the row keeps the existing clock resume.
+// The closer is the last text the session produced. It is read from the last
+// assistant record that carries text, because a session whose FINAL record is a
+// tool call still stated its closer one or more records earlier in the same
+// turn — the shape that read `broken` while the wait was there. Only when no
+// assistant record in the tail carries text is the last `result` event's own
+// text used; assistant text always takes precedence, so the two sources cannot
+// disagree about which one is the closer. A missing, unreadable or undecodable
+// file yields "" rather than an error — no closer means the row keeps the
+// existing clock resume.
 func LastCloser(path string) string {
-	lastAssistant, ok := lastAssistantRecord(path)
-	if !ok || lastAssistant == "" {
+	closer, ok := lastCloserText(path)
+	if !ok {
 		return ""
 	}
-	return assistantText(lastAssistant)
+	return closer
 }
 
-// lastAssistantRecord returns the last newline-terminated assistant record in
-// the file's bounded tail, and false when the file cannot be read at all.
+// lastCloserText returns the session's last closer text and whether the file
+// could be read at all.
+//
+// One bounded pass over the tail: the last assistant record carrying text wins,
+// and the last `result` event's text is the fallback.
+func lastCloserText(path string) (string, bool) {
+	lines, ok := readCloserTail(path)
+	if !ok {
+		return "", false
+	}
+	var sources closerSources
+	for _, line := range lines {
+		if !sources.add(line) {
+			return "", false
+		}
+	}
+	if sources.assistant != "" {
+		return sources.assistant, true
+	}
+	return sources.result, true
+}
+
+// readCloserTail returns the newline-terminated records in the file's bounded
+// tail, trimmed, with blank lines dropped, and false when the file cannot be
+// read at all.
 //
 // The first fragment of a tail window is discarded because it starts mid-line.
 // Only newline-terminated lines count; a fragment ending at io.EOF is a partial
 // write and is dropped rather than parsed.
-func lastAssistantRecord(path string) (string, bool) {
+func readCloserTail(path string) ([]string, bool) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	defer func() { _ = file.Close() }()
 
 	info, err := file.Stat()
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	offset := int64(0)
 	if info.Size() > parkedCloserTailBytes {
 		offset = info.Size() - parkedCloserTailBytes
 	}
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return "", false
+		return nil, false
 	}
 
 	reader := bufio.NewReader(file)
@@ -129,32 +157,52 @@ func lastAssistantRecord(path string) (string, bool) {
 		// The window starts mid-line, so the first fragment is a truncated
 		// record. Discard everything through its newline; it is never parsed.
 		if _, err := reader.ReadString('\n'); err != nil && err != io.EOF {
-			return "", false
+			return nil, false
 		}
 	}
 
-	lastAssistant := ""
+	lines := make([]string, 0, 64)
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if err != io.EOF {
-				return "", false
+				return nil, false
 			}
 			break
 		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		var record transcriptRecord
-		if json.Unmarshal([]byte(trimmed), &record) != nil {
-			return "", false
-		}
-		if record.Type == "assistant" {
-			lastAssistant = trimmed
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			lines = append(lines, trimmed)
 		}
 	}
-	return lastAssistant, true
+	return lines, true
+}
+
+// closerSources collects the two texts a closer can come from.
+type closerSources struct {
+	assistant string
+	result    string
+}
+
+// add folds one encoded record into the sources and reports whether it decoded.
+//
+// A later assistant record overwrites an earlier one, so the walk lands on the
+// last record carrying text even when the final record is a tool call.
+func (s *closerSources) add(line string) bool {
+	var record transcriptRecord
+	if json.Unmarshal([]byte(line), &record) != nil {
+		return false
+	}
+	switch record.Type {
+	case "assistant":
+		if text := assistantText(line); strings.TrimSpace(text) != "" {
+			s.assistant = text
+		}
+	case "result":
+		if strings.TrimSpace(record.Result) != "" {
+			s.result = record.Result
+		}
+	}
+	return true
 }
 
 // assistantText joins the text blocks of one encoded assistant record.

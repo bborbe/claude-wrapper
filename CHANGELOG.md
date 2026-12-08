@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+- fix: **a session whose final record is a tool call now reports the wait it stated one record earlier.** `LastCloser` read only the LAST assistant record, so a session that ended its turn on a `tool_use` yielded an empty closer and its row was counted `broken` even though the closer sat one or more records back — the shape measured at 11:55:19 on 2026-12-08, where `4ba5b6a8`, `dbee7015` and `b3e9c0f8` were skipped `progress-stalled` mid-turn and read broken. It now walks back to the last assistant record carrying text, and falls back to the last `result` event's own text only when no assistant record carries any; assistant text still takes precedence. Change set: `pkg/parked_closer.go`, `pkg/parked_closer_test.go`, `pkg/session_registry.go`, `pkg/testdata/parked-closer/tool-only-buried.events.jsonl`, `docs/parked-waits.md`, `CHANGELOG.md`. Task: e7991780-574b-40c0-ae88-9f0075fdd75d
+
 ## v0.94.5
 
 - fix: **a failed lapse publish reports the child's stderr, not only its exit code.** `runScript` returned the exit code with a nil error on a non-zero exit and dropped the child's stderr, and `NewLapsePublisher` formatted only `publish exited %d`. The daemon therefore logged `publish exited 126` once a minute for 43 owed lapses with no way to recover the cause (2026-12-08, 06:08–06:17Z). `runScript` now returns stderr separately and the publisher reports `publish exited N: <stderr>`. Change set: `pkg/lapse_exec.go`, `pkg/lapse_exec_test.go`, `pkg/keepalive_script.go`, `CHANGELOG.md`. Task: 97b73562-e56b-45ab-ae47-efd2130de835

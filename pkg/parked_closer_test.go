@@ -5,6 +5,7 @@
 package pkg
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,36 @@ import (
 	"github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 )
+
+// preFixCloser reproduces the pre-fix LastCloser on a small stored fixture: it
+// returns only the LAST assistant record's text, so a tool-only final record
+// yields "". It exists so SC3 can capture the pre-fix output on the same stored
+// specimen the fixed code is measured against, rather than asserting the flip
+// from memory.
+func preFixCloser(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	last := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		var record transcriptRecord
+		if json.Unmarshal([]byte(trimmed), &record) != nil {
+			return ""
+		}
+		if record.Type == "assistant" {
+			last = trimmed
+		}
+	}
+	if last == "" {
+		return ""
+	}
+	return assistantText(last)
+}
 
 // writeEventFile writes one real events.jsonl fixture and returns its path.
 func writeEventFile(dir, name, content string) string {
@@ -156,13 +187,6 @@ var _ = ginkgo.Describe("parked closer", func() {
 							`{"type":"assistant","message":{"content":[{"type":"text","text":"trunc`,
 					)
 				}, false),
-			ginkgo.Entry("tool-only last assistant line", "tool-only last assistant line",
-				func(dir string) string {
-					return writeEventFile(dir, "toolonly.jsonl", strings.Join([]string{
-						`{"type":"assistant","message":{"content":[{"type":"text","text":"an earlier closer"}]}}`,
-						`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
-					}, "\n")+"\n")
-				}, false),
 			ginkgo.Entry("non-JSON", "non-JSON", func(dir string) string {
 				return writeEventFile(dir, "nonjson.jsonl", "not json at all\n")
 			}, false),
@@ -199,5 +223,82 @@ var _ = ginkgo.Describe("parked closer", func() {
 				parsed.Host,
 			)
 		}
+	})
+
+	// A session whose FINAL record is a tool call still stated its closer one or
+	// more records earlier in the same turn. LastCloser walks back to the last
+	// assistant record carrying text; only when no assistant record carries text
+	// does it fall back to the last `result` event's own text. These specs pin
+	// that precedence: the buried assistant closer wins, and the result is a
+	// fallback only.
+	ginkgo.Describe("closer source precedence", func() {
+		var dir string
+		ginkgo.BeforeEach(func() {
+			dir = ginkgo.GinkgoT().TempDir()
+		})
+
+		ginkgo.DescribeTable("reads the closer",
+			func(name string, lines []string, want string) {
+				path := writeEventFile(dir, name+".jsonl", strings.Join(lines, "\n")+"\n")
+				closer := LastCloser(path)
+				gomega.Expect(closer).To(gomega.Equal(want))
+				fmt.Printf("case=%s closer=%q\n", name, closer)
+			},
+			// The real shape: the final record is a tool call and the wait is in an
+			// earlier assistant record of the same turn. Pre-fix this returned "".
+			ginkgo.Entry("buried assistant closer", "buried-assistant", []string{
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"⏰ Ends: card 3f9a1c7e answered"}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
+			}, "⏰ Ends: card 3f9a1c7e answered"),
+			// No assistant record carries text, so the result event's own text is
+			// the closer.
+			ginkgo.Entry("result fallback when no assistant text", "result-fallback", []string{
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
+				`{"type":"result","result":"⏰ Ends: sun:22 answers"}`,
+			}, "⏰ Ends: sun:22 answers"),
+			// SC2(b): the assistant closer and the result disagree — the assistant
+			// text wins.
+			ginkgo.Entry("assistant text beats a disagreeing result", "assistant-wins", []string{
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"⏰ Ends: card 3f9a1c7e answered"}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
+				`{"type":"result","result":"⏰ Ends: bborbe/claude-wrapper#412 merges"}`,
+			}, "⏰ Ends: card 3f9a1c7e answered"),
+			// A result event with no text never becomes the closer.
+			ginkgo.Entry("empty result ignored", "empty-result", []string{
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
+				`{"type":"result","result":""}`,
+			}, ""),
+		)
+
+		// SC1: the buried closer is classified as a stated wait, not left broken.
+		ginkgo.It("classifies a buried closer as a stated wait", func() {
+			path := writeEventFile(dir, "buried-wait.jsonl", strings.Join([]string{
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"⏰ Ends: card 3f9a1c7e answered"}]}}`,
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
+			}, "\n")+"\n")
+			onOperator, ok := ClassifyStatedWait(LastCloser(path))
+			gomega.Expect(ok).To(gomega.BeTrue())
+			gomega.Expect(onOperator).To(gomega.BeTrue())
+			fmt.Printf("buried closer classified ok=%t onOperator=%t\n", ok, onOperator)
+		})
+
+		// SC3: a stored live specimen — two real records copied verbatim from a
+		// session store (1aff9b75) at the moment its final record was a tool call.
+		// The pre-fix read returns "" for this shape (the row read broken); the
+		// fixed read returns the stated wait.
+		ginkgo.It("flips a stored live specimen from no closer to a stated wait", func() {
+			path := filepath.Join("testdata", "parked-closer", "tool-only-buried.events.jsonl")
+			preFix := preFixCloser(path)
+			gomega.Expect(preFix).To(gomega.BeEmpty())
+			closer := LastCloser(path)
+			gomega.Expect(closer).NotTo(gomega.BeEmpty())
+			gomega.Expect(closer).To(gomega.ContainSubstring(machineWaitEnds))
+			onOperator, ok := ClassifyStatedWait(closer)
+			gomega.Expect(ok).To(gomega.BeTrue())
+			fmt.Printf(
+				"specimen pre_fix=%q post_fix=%q ok=%t onOperator=%t\n",
+				preFix, closer, ok, onOperator,
+			)
+		})
 	})
 })
