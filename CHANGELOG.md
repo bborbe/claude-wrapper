@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+- feat: **the stop path's four leaf modules are ported to Go, asserted against fixtures captured from the Python.** `defer-date`, `flag-provenance`, `standdown-order` and `resolve-task-file` now have Go implementations, each tested against golden fixtures captured from claude-supervisor `77a383fe` (`release v0.409.3`) rather than against the Go's own output. `FlagSet`/`FlagAdmits` already lived in `flagged_refused.go` and are reused, not restated. No caller is repointed and no Python is deleted: the graph is loaded by path, so no file can go until every consumer is Go — that switchover is its own change. Change set: `pkg/deferdate.go`, `pkg/flagprovenance.go`, `pkg/standdownorder.go`, `pkg/resolvetaskfile.go`, their tests, `testdata/leafport/`, `CHANGELOG.md`. Task: 04a5fbaf-4bd0-48ba-b6f2-26b316b0bdf4
+
 ## v0.94.5
 
 - fix: **a failed lapse publish reports the child's stderr, not only its exit code.** `runScript` returned the exit code with a nil error on a non-zero exit and dropped the child's stderr, and `NewLapsePublisher` formatted only `publish exited %d`. The daemon therefore logged `publish exited 126` once a minute for 43 owed lapses with no way to recover the cause (2026-12-08, 06:08–06:17Z). `runScript` now returns stderr separately and the publisher reports `publish exited N: <stderr>`. Change set: `pkg/lapse_exec.go`, `pkg/lapse_exec_test.go`, `pkg/keepalive_script.go`, `CHANGELOG.md`. Task: 97b73562-e56b-45ab-ae47-efd2130de835
