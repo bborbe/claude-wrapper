@@ -7,6 +7,7 @@ package sweepgate
 import (
 	"bytes"
 	"context"
+	stderrors "errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -209,14 +210,81 @@ var _ = ginkgo.Describe("persistFleetSnapshot", func() {
 		gomega.Expect(snap.Sessions).To(gomega.HaveKey("s2"), "the other subject's session must survive")
 	})
 
-	ginkgo.It("names a failed load on stderr and leaves the corrupt file in place", func() {
-		gomega.Expect(os.WriteFile(store, []byte("{not json"), 0o600)).To(gomega.Succeed())
+	ginkgo.It("quarantines a snapshot that does not parse and persists a fresh one in the same tick", func() {
+		// The 2026-12-08 outage: one corrupt write, then every tick refused to
+		// replace it. A file that does not parse holds no baseline to protect, so
+		// the tick moves it aside — keeping the bytes as evidence — and rebuilds.
+		const corrupt = `{"swept_at":"x","sessions":{}}}`
+		gomega.Expect(os.WriteFile(store, []byte(corrupt), 0o600)).To(gomega.Succeed())
 
 		persistFleetSnapshot(ctx, cfgWith(), preparedFor("s1", "busy"), stderr)
 
-		gomega.Expect(stderr.String()).To(gomega.ContainSubstring("could not persist fleet snapshot"))
-		after, err := os.ReadFile(store)
+		snap, err := fleetsnapshot.Load(ctx, store)
+		gomega.Expect(err).To(gomega.BeNil(), "the store must parse again after one tick")
+		gomega.Expect(snap.Sessions).To(gomega.HaveKey("s1"))
+
+		quarantined, err := filepath.Glob(store + ".corrupt-*")
 		gomega.Expect(err).To(gomega.BeNil())
-		gomega.Expect(string(after)).To(gomega.Equal("{not json"))
+		gomega.Expect(quarantined).To(gomega.HaveLen(1))
+		kept, err := os.ReadFile(quarantined[0])
+		gomega.Expect(err).To(gomega.BeNil())
+		gomega.Expect(string(kept)).To(gomega.Equal(corrupt))
+		gomega.Expect(stderr.String()).To(gomega.ContainSubstring("quarantined to " + quarantined[0]))
+	})
+
+	ginkgo.It("reports a quarantine once, and not again on the following clean tick", func() {
+		gomega.Expect(os.WriteFile(store, []byte("{not json"), 0o600)).To(gomega.Succeed())
+		var reported []string
+		cfg := cfgWith()
+		cfg.SnapshotQuarantined = func(_ context.Context, quarantinedPath string) error {
+			reported = append(reported, quarantinedPath)
+			return nil
+		}
+
+		persistFleetSnapshot(ctx, cfg, preparedFor("s1", "busy"), stderr)
+		gomega.Expect(reported).To(gomega.HaveLen(1))
+		gomega.Expect(reported[0]).To(gomega.HavePrefix(store + ".corrupt-"))
+
+		persistFleetSnapshot(ctx, cfg, preparedFor("s1", "busy"), stderr)
+		gomega.Expect(reported).To(gomega.HaveLen(1), "a clean tick must not report")
+	})
+
+	ginkgo.It("still persists when the quarantine report itself fails", func() {
+		// The report is a side channel. A board that is down must not put the
+		// store back into the outage the quarantine exists to end.
+		gomega.Expect(os.WriteFile(store, []byte("{not json"), 0o600)).To(gomega.Succeed())
+		cfg := cfgWith()
+		cfg.SnapshotQuarantined = func(context.Context, string) error {
+			return stderrors.New("board down")
+		}
+
+		persistFleetSnapshot(ctx, cfg, preparedFor("s1", "busy"), stderr)
+
+		_, err := fleetsnapshot.Load(ctx, store)
+		gomega.Expect(err).To(gomega.BeNil())
+		gomega.Expect(stderr.String()).To(gomega.ContainSubstring("board down"))
+	})
+
+	ginkgo.It("refuses, and quarantines nothing, when the snapshot cannot be READ", func() {
+		// Not a parse failure: the path exists and reading it fails. It may hold a
+		// good baseline the round simply could not see, so the load guard stands.
+		gomega.Expect(os.Mkdir(store, 0o750)).To(gomega.Succeed())
+		called := false
+		cfg := cfgWith()
+		cfg.SnapshotQuarantined = func(context.Context, string) error {
+			called = true
+			return nil
+		}
+
+		persistFleetSnapshot(ctx, cfg, preparedFor("s1", "busy"), stderr)
+
+		gomega.Expect(stderr.String()).To(gomega.ContainSubstring("could not persist fleet snapshot"))
+		gomega.Expect(called).To(gomega.BeFalse())
+		quarantined, err := filepath.Glob(store + ".corrupt-*")
+		gomega.Expect(err).To(gomega.BeNil())
+		gomega.Expect(quarantined).To(gomega.BeEmpty())
+		info, err := os.Stat(store)
+		gomega.Expect(err).To(gomega.BeNil())
+		gomega.Expect(info.IsDir()).To(gomega.BeTrue())
 	})
 })
