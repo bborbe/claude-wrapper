@@ -116,7 +116,7 @@ func lastCloserText(path string) (string, bool) {
 	}
 	var sources closerSources
 	for _, line := range lines {
-		if !sources.add(line) {
+		if !addCloserSource(&sources, line) {
 			return "", false
 		}
 	}
@@ -183,11 +183,12 @@ type closerSources struct {
 	result    string
 }
 
-// add folds one encoded record into the sources and reports whether it decoded.
+// addCloserSource folds one encoded record into the sources and reports whether
+// it decoded.
 //
 // A later assistant record overwrites an earlier one, so the walk lands on the
 // last record carrying text even when the final record is a tool call.
-func (s *closerSources) add(line string) bool {
+func addCloserSource(sources *closerSources, line string) bool {
 	var record transcriptRecord
 	if json.Unmarshal([]byte(line), &record) != nil {
 		return false
@@ -195,11 +196,11 @@ func (s *closerSources) add(line string) bool {
 	switch record.Type {
 	case "assistant":
 		if text := assistantText(line); strings.TrimSpace(text) != "" {
-			s.assistant = text
+			sources.assistant = text
 		}
 	case "result":
 		if strings.TrimSpace(record.Result) != "" {
-			s.result = record.Result
+			sources.result = record.Result
 		}
 	}
 	return true
