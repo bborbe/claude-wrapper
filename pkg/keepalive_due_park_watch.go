@@ -89,28 +89,34 @@ const (
 	taskResumed taskAction = iota
 	taskReleased
 	taskSkipped
+	taskReleaseFailed
 )
 
-// taskOutcome is the result of handling one due task: the action taken and the
-// effect that describes it.
+// taskOutcome is the result of handling one due task: the action taken, the
+// effect that describes it, and — for a failed release — the error it carried.
 type taskOutcome struct {
 	action taskAction
 	effect KeepaliveEffect
+	err    error
 }
 
 // actOnFirstFree resumes the first due task that is not gated, releases terminal
-// watches, and reports the first release or gated skip when nothing resumed.
+// watches, and reports the first release, gated skip or release failure when
+// nothing resumed.
 //
 // ⚠️ **No head-of-line blocking, and no silent stall.** A gated or terminal task
 // must not stop the scan: `DueTasks` is sorted, so the same task would otherwise
 // be first every tick and the leg would resume nothing at all while it stayed
-// open. Handle it, remember it for the log, continue.
+// open. Handle it, remember it for the log, continue — and a release that fails
+// is remembered, never allowed to abort the scan, or the failure recreates the
+// very stall this procedure removes.
 func (p *DueParkWatchProcedure) actOnFirstFree(
 	ctx context.Context,
 	tasks []string,
 ) (KeepaliveEffect, error) {
 	var firstSkip *KeepaliveEffect
 	var firstRelease *KeepaliveEffect
+	var firstReleaseErr error
 	for _, task := range tasks {
 		if task == "" {
 			return KeepaliveEffect{}, errors.New(ctx, "due park watch names no task")
@@ -130,6 +136,10 @@ func (p *DueParkWatchProcedure) actOnFirstFree(
 			if firstSkip == nil {
 				firstSkip = &outcome.effect
 			}
+		case taskReleaseFailed:
+			if firstReleaseErr == nil {
+				firstReleaseErr = outcome.err
+			}
 		}
 	}
 	if firstRelease != nil {
@@ -137,6 +147,9 @@ func (p *DueParkWatchProcedure) actOnFirstFree(
 	}
 	if firstSkip != nil {
 		return *firstSkip, nil
+	}
+	if firstReleaseErr != nil {
+		return KeepaliveEffect{}, firstReleaseErr
 	}
 	return KeepaliveEffect{Result: KeepaliveResultNone}, nil
 }
@@ -150,7 +163,7 @@ func (p *DueParkWatchProcedure) actOnTask(ctx context.Context, task string) (tas
 	}
 	if isTerminalTaskStatus(status) {
 		if releaseErr := p.release(ctx, task); releaseErr != nil {
-			return taskOutcome{}, releaseErr
+			return taskOutcome{action: taskReleaseFailed, err: releaseErr}, nil
 		}
 		return taskOutcome{action: taskReleased, effect: *releasedEffect(task)}, nil
 	}

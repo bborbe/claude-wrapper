@@ -35,7 +35,7 @@ func NewParkEventRelease(run KeepaliveScriptRunner) func(ctx context.Context, ta
 			if !watchCarriesTask(watch, task) {
 				continue
 			}
-			if releaseErr := releaseWatch(ctx, run, watch); releaseErr != nil {
+			if releaseErr := releaseWatch(ctx, run, watch, task); releaseErr != nil {
 				return releaseErr
 			}
 		}
@@ -56,12 +56,20 @@ func readDueWatches(ctx context.Context, run KeepaliveScriptRunner) ([]ParkEvent
 	if unmarshalErr := json.Unmarshal([]byte(output), &parsed); unmarshalErr != nil {
 		return nil, errors.Wrap(ctx, unmarshalErr, "park-event due printed unparseable JSON before release")
 	}
+	if parsed.Store == "unreadable" {
+		return nil, errors.Errorf(ctx, "park-event store unreadable before release: %s", parsed.Reason)
+	}
 	return parsed.Due, nil
 }
 
-// releaseWatch drops every session of one watch, so the watch stops being due.
-func releaseWatch(ctx context.Context, run KeepaliveScriptRunner, watch ParkEventWatch) error {
+// releaseWatch drops the sessions of one watch that carry the task. A watch can
+// carry sessions for several tasks; releasing a sibling's session would lose a
+// live row's resume, so only the terminal task's own sessions leave.
+func releaseWatch(ctx context.Context, run KeepaliveScriptRunner, watch ParkEventWatch, task string) error {
 	for _, session := range watch.Sessions {
+		if watch.Tasks[session] != task {
+			continue
+		}
 		_, relCode, relErr := run(ctx, "release", "--event", watch.Slug, "--session", session)
 		if relErr != nil {
 			return errors.Wrapf(ctx, relErr, "release %s from %s failed", session, watch.Slug)

@@ -29,11 +29,24 @@ func NewVaultAPITaskStatus(
 			return "", errors.Wrap(ctx, err, "list tasks failed")
 		}
 		want := strings.ToLower(strings.TrimSpace(task))
+		var terminal string
+		matched := false
 		for _, item := range items {
-			if strings.ToLower(item.Title) == want {
+			if strings.ToLower(item.Title) != want {
+				continue
+			}
+			matched = true
+			if !isTerminalTaskStatus(item.Status) {
+				// A same-titled row in another vault is not terminal: releasing on
+				// this one's behalf would drop a live watch. Answer the non-terminal
+				// status so no release happens.
 				return item.Status, nil
 			}
+			terminal = item.Status
 		}
-		return "", nil
+		if !matched {
+			return "", nil
+		}
+		return terminal, nil
 	}
 }

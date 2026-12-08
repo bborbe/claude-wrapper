@@ -276,6 +276,66 @@ var _ = ginkgo.Describe("DueParkWatchProcedure", func() {
 		gomega.Expect(err).To(gomega.HaveOccurred())
 	})
 
+	ginkgo.It("continues past a release failure and resumes the eligible task", func() {
+		resumed := &[]string{}
+		procedure := &DueParkWatchProcedure{
+			DueTasks: func(context.Context) ([]string, error) {
+				return []string{"terminal", "eligible"}, nil
+			},
+			TaskStatus: func(_ context.Context, task string) (string, error) {
+				if task == "terminal" {
+					return "completed", nil
+				}
+				return "in_progress", nil
+			},
+			Release: func(context.Context, string) error {
+				return errors.New(ctx, "park-event release failed")
+			},
+			Resume: func(_ context.Context, task string) error {
+				*resumed = append(*resumed, task)
+				return nil
+			},
+		}
+
+		effect, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.Not(gomega.HaveOccurred()))
+		gomega.Expect(effect.Result).To(gomega.Equal(KeepaliveResultResumed))
+		gomega.Expect(*resumed).To(gomega.Equal([]string{"eligible"}))
+	})
+
+	ginkgo.It("surfaces a release failure when no task resumes", func() {
+		procedure := &DueParkWatchProcedure{
+			DueTasks:   func(context.Context) ([]string, error) { return []string{"terminal"}, nil },
+			TaskStatus: func(context.Context, string) (string, error) { return "completed", nil },
+			Release:    func(context.Context, string) error { return errors.New(ctx, "park-event release failed") },
+			Resume:     func(context.Context, string) error { return nil },
+		}
+
+		_, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.HaveOccurred())
+	})
+
+	ginkgo.It("treats aborted as terminal", func() {
+		released := &[]string{}
+		procedure := &DueParkWatchProcedure{
+			DueTasks:   func(context.Context) ([]string, error) { return []string{"gone"}, nil },
+			TaskStatus: func(context.Context, string) (string, error) { return "aborted", nil },
+			Release: func(_ context.Context, task string) error {
+				*released = append(*released, task)
+				return nil
+			},
+			Resume: func(context.Context, string) error { return nil },
+		}
+
+		effect, err := procedure.Run(ctx)
+
+		gomega.Expect(err).To(gomega.Not(gomega.HaveOccurred()))
+		gomega.Expect(effect.Result).To(gomega.Equal(KeepaliveResultReleased))
+		gomega.Expect(*released).To(gomega.Equal([]string{"gone"}))
+	})
+
 	ginkgo.DescribeTable("refuses a procedure wired without a collaborator",
 		func(procedure *DueParkWatchProcedure) {
 			_, err := procedure.Run(ctx)

@@ -61,6 +61,37 @@ var _ = ginkgo.Describe("NewParkEventRelease", func() {
 		gomega.Expect(calls).To(gomega.HaveLen(1))
 	})
 
+	ginkgo.It("releases only the sessions that carry the terminal task", func() {
+		var calls [][]string
+		run := func(_ context.Context, args ...string) (string, int, error) {
+			calls = append(calls, args)
+			if len(args) == 2 && args[0] == "due" {
+				return dueJSON(ParkEventWatch{
+					Slug:     "watch-mixed",
+					Tasks:    map[string]string{"s1": "terminal", "s2": "live"},
+					Sessions: []string{"s1", "s2"},
+				}), 0, nil
+			}
+			return "", 0, nil
+		}
+
+		err := NewParkEventRelease(run)(ctx, "terminal")
+
+		gomega.Expect(err).To(gomega.Not(gomega.HaveOccurred()))
+		gomega.Expect(calls).To(gomega.HaveLen(2)) // due + one release
+		gomega.Expect(calls[1]).To(gomega.Equal([]string{"release", "--event", "watch-mixed", "--session", "s1"}))
+	})
+
+	ginkgo.It("surfaces an unreadable store", func() {
+		run := func(_ context.Context, args ...string) (string, int, error) {
+			return `{"store":"unreadable","reason":"boom","due":[]}`, 0, nil
+		}
+
+		err := NewParkEventRelease(run)(ctx, "t")
+
+		gomega.Expect(err).To(gomega.HaveOccurred())
+	})
+
 	ginkgo.It("surfaces a release failure", func() {
 		run := func(_ context.Context, args ...string) (string, int, error) {
 			if len(args) == 2 && args[0] == "due" {
