@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+- feat: **a spawned child is issued a per-child attention token at spawn, so its answers can be verified even though Claude Code strips its session id.** `pkg/child-token.go` mints a 256-bit token, adds `ATTENTION_CHILD_TOKEN` and `ATTENTION_CHILD_SESSION_ID` to the child's environment, and registers the pair with the controller via `POST /api/1.0/attention-child-token`. Registration runs off the spawn path with a 3 s bound and a failure is logged, never returned: the child is already running, and an unregistered token only degrades its audit trail rather than breaking the session. `pkg.WithAttentionURL` supplies the controller URL; omitted, no token is minted and the child runs exactly as before. This closes the reason 32 writes in the observe window carried no `resolved_by` — not a forgotten field, but a spawned child that has no session id to send. Task: 7e04f272-8ade-49e6-aa2e-bd1a27e2e926
+
 ## v0.94.5
 
 - fix: **a failed lapse publish reports the child's stderr, not only its exit code.** `runScript` returned the exit code with a nil error on a non-zero exit and dropped the child's stderr, and `NewLapsePublisher` formatted only `publish exited %d`. The daemon therefore logged `publish exited 126` once a minute for 43 owed lapses with no way to recover the cause (2026-12-08, 06:08–06:17Z). `runScript` now returns stderr separately and the publisher reports `publish exited N: <stderr>`. Change set: `pkg/lapse_exec.go`, `pkg/lapse_exec_test.go`, `pkg/keepalive_script.go`, `CHANGELOG.md`. Task: 97b73562-e56b-45ab-ae47-efd2130de835

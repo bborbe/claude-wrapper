@@ -239,6 +239,10 @@ type supervisor struct {
 	ctx       context.Context
 	claudeBin string
 	now       libtime.CurrentDateTimeGetter
+	// attentionURL is the attention controller's base URL. Empty disables the
+	// per-child token: no token is minted and no registration is attempted, so
+	// the child runs unchanged and its answers read unverified.
+	attentionURL string
 	// afterFunc arms the deny timer and reports when it fires. Nil means a real
 	// timer; a test injects one so the deadline computation and the answer race
 	// are exercised deterministically instead of against the wall clock.
@@ -918,7 +922,10 @@ func (s *supervisor) startChild(ctx context.Context, id string, options SpawnOpt
 	// The child inherits THIS process's environment unless it is given its own,
 	// so a caller's resolved environment would otherwise be discarded without a
 	// word — the child starts, answers, and behaves differently.
-	cmd.Env = spawnEnv(os.Environ(), options.Env)
+	//
+	// The child token is added to a COPY: it is minted for this spawn and must not
+	// reach the session record, which is the caller's own configuration.
+	cmd.Env = spawnEnv(os.Environ(), s.childTokenEnv(s.ctx, id, options.Env))
 	cmd.Stdin = files.ChildStdin
 	cmd.Stdout = files.EventsWriter
 	// The child is given its OWN write end of its own stdin, so a parent death

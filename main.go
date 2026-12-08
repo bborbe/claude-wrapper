@@ -523,6 +523,10 @@ func newSupervisor(
 			pkg.NewSessionRegistry(""),
 			pkg.NewHeartbeatClient(attentionURL, nil),
 		)),
+		// A spawned child has no CLAUDE_CODE_SESSION_ID to answer with, so it is
+		// issued a token at spawn and the binding registered with the controller.
+		// Empty disables it and the child runs unchanged.
+		pkg.WithAttentionURL(attentionURL),
 		// The timeout denial names its cause from the record: the wake ledger's result
 		// token and any operator-tier refusal recorded against the park.
 		pkg.WithParkCauseReader(&pkg.FileParkCauseReader{

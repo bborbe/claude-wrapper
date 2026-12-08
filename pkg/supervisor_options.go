@@ -35,3 +35,16 @@ func WithParkCauseReader(reader ParkCauseReader) SupervisorOption {
 		s.parkCauses = reader
 	}
 }
+
+// WithAttentionURL gives the supervisor the attention controller's base URL, so
+// a spawned child can be issued a token and the binding registered.
+//
+// Omitted, no token is minted and no registration is attempted: the child runs
+// exactly as before and its answers read unverified. That degradation is
+// deliberate — the controller is what makes a child verifiable, and a daemon
+// that cannot reach it must still spawn.
+func WithAttentionURL(url string) SupervisorOption {
+	return func(s *supervisor) {
+		s.attentionURL = url
+	}
+}
