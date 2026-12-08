@@ -90,6 +90,9 @@ func (p *registryTaskSessionProbe) LiveNames(ctx context.Context) ([]string, err
 // recorded spawn is older than spawnNotLandedWindow (the registration grace). A
 // failed read answers false: unreadable is not evidence of absence, and holding
 // the row one more tick is the safe direction.
+//
+// A row with no recorded spawn at all is admitted too — the normal first open —
+// and only a row that carried a record is logged as a spawn that ended.
 func (t *FlaggedTick) taskSpawnEnded(
 	row FlaggedRow,
 	recent map[string]time.Time,
@@ -110,11 +113,18 @@ func (t *FlaggedTick) taskSpawnEnded(
 	if taskLive.has(row.Name) {
 		return false
 	}
+	at, recorded := recent[labelKey(row.Name)]
 	// Inside the registration grace the spawn may still be starting.
-	if at, recorded := recent[labelKey(row.Name)]; recorded && now.Sub(at) < spawnNotLandedWindow {
+	if recorded && now.Sub(at) < spawnNotLandedWindow {
 		return false
 	}
-	t.logf("flagged-tick: spawn ended row=%s — admitting past recently-spawned", row.Name)
+	// A row with no recorded spawn is admitted the same way, silently: nothing
+	// ended, so saying so would name a spawn that never happened. Every read-only
+	// caller of the decision reaches this line too, so the statement would repeat
+	// for as long as the row stays unopened.
+	if recorded {
+		t.logf("flagged-tick: spawn ended row=%s — admitting past recently-spawned", row.Name)
+	}
 	return true
 }
 

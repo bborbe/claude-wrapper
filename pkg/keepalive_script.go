@@ -20,7 +20,8 @@ import (
 func NewKeepaliveScriptRunner(scriptPath string) KeepaliveScriptRunner {
 	return func(ctx context.Context, args ...string) (string, int, error) {
 		allArgs := append([]string{expandedDir(scriptPath)}, args...)
-		return runScript(ctx, PythonBin, allArgs...)
+		out, _, code, err := runScript(ctx, PythonBin, allArgs...)
+		return out, code, err
 	}
 }
 

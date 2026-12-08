@@ -40,7 +40,8 @@ const (
 // NewLapseCheck runs the liveness checker.
 func NewLapseCheck(script string) LapseCheck {
 	return func(ctx context.Context) (string, int, error) {
-		return runScript(ctx, PythonBin, expandedDir(script), "--check")
+		out, _, code, err := runScript(ctx, PythonBin, expandedDir(script), "--check")
+		return out, code, err
 	}
 }
 
@@ -48,7 +49,7 @@ func NewLapseCheck(script string) LapseCheck {
 // stops the checker re-emitting it.
 func NewLapseDelivered(script string) LapseDelivered {
 	return func(ctx context.Context, slug string) error {
-		_, code, err := runScript(ctx, PythonBin, expandedDir(script), "--delivered", slug)
+		_, _, code, err := runScript(ctx, PythonBin, expandedDir(script), "--delivered", slug)
 		if err != nil {
 			return err
 		}
@@ -63,6 +64,12 @@ func NewLapseDelivered(script string) LapseDelivered {
 //
 // ⚠️ The script is the credential holder; this process never sees the token. A
 // non-zero exit is a FAILED send and the lapse stays owed.
+//
+// ⚠️ The child's stderr is included in the error. Measured 2026-12-08: the
+// daemon logged `publish exited 126` once a minute for 43 owed lapses and the
+// cause was unrecoverable, because the code reported only the exit code while
+// discarding the script's own message. A transport failure that cannot name
+// itself costs a diagnosis cycle every time it recurs.
 func NewLapsePublisher(script string, endpoint string) LapsePublisher {
 	return func(ctx context.Context, message string) error {
 		body, err := json.Marshal(map[string]string{
@@ -72,12 +79,12 @@ func NewLapsePublisher(script string, endpoint string) LapsePublisher {
 		if err != nil {
 			return errors.Wrap(ctx, err, "marshal escalation failed")
 		}
-		_, code, runErr := runScript(ctx, expandedDir(script), "prod", endpoint, string(body))
+		_, errText, code, runErr := runScript(ctx, expandedDir(script), "prod", endpoint, string(body))
 		if runErr != nil {
 			return runErr
 		}
 		if code != 0 {
-			return errors.Errorf(ctx, "publish exited %d", code)
+			return errors.Errorf(ctx, "publish exited %d: %s", code, strings.TrimSpace(errText))
 		}
 		return nil
 	}
@@ -86,24 +93,25 @@ func NewLapsePublisher(script string, endpoint string) LapsePublisher {
 // NewFleetCheck runs the fleet keeper, which posts its own card.
 func NewFleetCheck(script string) FleetCheck {
 	return func(ctx context.Context) (string, int, error) {
-		return runScript(ctx, PythonBin, expandedDir(script))
+		out, _, code, err := runScript(ctx, PythonBin, expandedDir(script))
+		return out, code, err
 	}
 }
 
-// runScript runs one command and returns its STDOUT and exit code.
+// runScript runs one command and returns its STDOUT, STDERR and exit code.
 //
-// ⚠️ stderr is kept out of the returned output. Both checkers print their verdict
-// on stdout and their diagnostics on stderr, and merging the two meant a crash
-// message landed inside the parsed verdict — where a slug is read from the second
-// field of a line. stderr is carried into the error instead, so a failure names
-// the fault and a success parses only what the checker meant to say.
+// ⚠️ stderr is returned SEPARATELY, never merged into stdout. Both checkers print
+// their verdict on stdout and their diagnostics on stderr, and merging the two
+// meant a crash message landed inside the parsed verdict — where a slug is read
+// from the second field of a line. The CALLER decides what to do with stderr: a
+// failure names the fault, a success parses only what the checker meant to say.
 //
 // A non-zero exit is returned as a code, not an error: both checkers use the code
 // as their verdict (10 = owed), and folding it into an error would erase the
 // distinction between "a lapse is owed" and "the checker could not run". The
 // CALLER decides which codes are legitimate — see ManagerLivenessJob.Tick and
 // FleetKeeperJob.Tick.
-func runScript(ctx context.Context, name string, args ...string) (string, int, error) {
+func runScript(ctx context.Context, name string, args ...string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	var out bytes.Buffer
 	var errOut bytes.Buffer
@@ -111,7 +119,7 @@ func runScript(ctx context.Context, name string, args ...string) (string, int, e
 	cmd.Stderr = &errOut
 	err := cmd.Run()
 	if err == nil {
-		return out.String(), 0, nil
+		return out.String(), errOut.String(), 0, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -121,10 +129,10 @@ func runScript(ctx context.Context, name string, args ...string) (string, int, e
 		// daemon shutdown. Surface the cancellation instead, which the callers
 		// treat as an error rather than as the checker's answer.
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return out.String(), -1, errors.Wrapf(ctx, ctxErr, "run %s cancelled", name)
+			return out.String(), errOut.String(), -1, errors.Wrapf(ctx, ctxErr, "run %s cancelled", name)
 		}
-		return out.String(), exitErr.ExitCode(), nil
+		return out.String(), errOut.String(), exitErr.ExitCode(), nil
 	}
-	return out.String(), -1, errors.Wrapf(ctx, err, "run %s failed: %s",
+	return out.String(), errOut.String(), -1, errors.Wrapf(ctx, err, "run %s failed: %s",
 		name, strings.TrimSpace(errOut.String()))
 }
