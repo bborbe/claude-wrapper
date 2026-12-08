@@ -226,11 +226,10 @@ var _ = ginkgo.Describe("parked closer", func() {
 	})
 
 	// A session whose FINAL record is a tool call still stated its closer one or
-	// more records earlier in the same turn. LastCloser walks back to the last
-	// assistant record carrying text; only when no assistant record carries text
-	// does it fall back to the last `result` event's own text. These specs pin
-	// that precedence: the buried assistant closer wins, and the result is a
-	// fallback only.
+	// more records earlier in the SAME turn. LastCloser walks back to the last
+	// assistant record carrying text, but stops at the last `result` event: a
+	// closer from a previous turn is not this turn's wait. Only when the current
+	// turn carries no assistant text does it fall back to that result's own text.
 	ginkgo.Describe("closer source precedence", func() {
 		var dir string
 		ginkgo.BeforeEach(func() {
@@ -256,13 +255,21 @@ var _ = ginkgo.Describe("parked closer", func() {
 				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
 				`{"type":"result","result":"⏰ Ends: sun:22 answers"}`,
 			}, "⏰ Ends: sun:22 answers"),
-			// SC2(b): the assistant closer and the result disagree — the assistant
-			// text wins.
+			// SC2(b): the current turn's assistant closer and the previous turn's
+			// result disagree — the current assistant text wins.
 			ginkgo.Entry("assistant text beats a disagreeing result", "assistant-wins", []string{
+				`{"type":"result","result":"⏰ Ends: bborbe/claude-wrapper#412 merges"}`,
 				`{"type":"assistant","message":{"content":[{"type":"text","text":"⏰ Ends: card 3f9a1c7e answered"}]}}`,
 				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
-				`{"type":"result","result":"⏰ Ends: bborbe/claude-wrapper#412 merges"}`,
 			}, "⏰ Ends: card 3f9a1c7e answered"),
+			// The turn boundary: a closer stated before the last result event is a
+			// PREVIOUS turn's closer and must not be returned for a new tool-only
+			// turn. The last result carries no wait, so there is no closer.
+			ginkgo.Entry("does not cross the turn boundary", "turn-boundary", []string{
+				`{"type":"assistant","message":{"content":[{"type":"text","text":"⏰ Ends: card 3f9a1c7e answered"}]}}`,
+				`{"type":"result","result":""}`,
+				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,
+			}, ""),
 			// A result event with no text never becomes the closer.
 			ginkgo.Entry("empty result ignored", "empty-result", []string{
 				`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash"}]}}`,

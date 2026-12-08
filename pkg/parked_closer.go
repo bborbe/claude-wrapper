@@ -107,23 +107,49 @@ func LastCloser(path string) string {
 // lastCloserText returns the session's last closer text and whether the file
 // could be read at all.
 //
-// One bounded pass over the tail: the last assistant record carrying text wins,
-// and the last `result` event's text is the fallback.
+// The closer is read from the CURRENT turn only: the last assistant record
+// carrying text after the last `result` event. A closer from a previous turn is
+// not this turn's wait — a session that finished one turn and then went
+// tool-only in the next must not report the finished turn's closer. When the
+// current turn carries no assistant text, the last `result` event's own text is
+// the fallback, because that result is the boundary the walk stops at.
 func lastCloserText(path string) (string, bool) {
 	lines, ok := readCloserTail(path)
 	if !ok {
 		return "", false
 	}
-	var sources closerSources
-	for _, line := range lines {
-		if !addCloserSource(&sources, line) {
+	boundary := -1
+	result := ""
+	for i, line := range lines {
+		var record transcriptRecord
+		if json.Unmarshal([]byte(line), &record) != nil {
 			return "", false
 		}
+		if record.Type != "result" {
+			continue
+		}
+		boundary = i
+		result = ""
+		if strings.TrimSpace(record.Result) != "" {
+			result = record.Result
+		}
 	}
-	if sources.assistant != "" {
-		return sources.assistant, true
+	for i := len(lines) - 1; i > boundary; i-- {
+		var record transcriptRecord
+		if json.Unmarshal([]byte(lines[i]), &record) != nil {
+			return "", false
+		}
+		if record.Type != "assistant" {
+			continue
+		}
+		if text := assistantText(lines[i]); strings.TrimSpace(text) != "" {
+			return text, true
+		}
 	}
-	return sources.result, true
+	if result != "" {
+		return result, true
+	}
+	return "", true
 }
 
 // readCloserTail returns the newline-terminated records in the file's bounded
@@ -175,35 +201,6 @@ func readCloserTail(path string) ([]string, bool) {
 		}
 	}
 	return lines, true
-}
-
-// closerSources collects the two texts a closer can come from.
-type closerSources struct {
-	assistant string
-	result    string
-}
-
-// addCloserSource folds one encoded record into the sources and reports whether
-// it decoded.
-//
-// A later assistant record overwrites an earlier one, so the walk lands on the
-// last record carrying text even when the final record is a tool call.
-func addCloserSource(sources *closerSources, line string) bool {
-	var record transcriptRecord
-	if json.Unmarshal([]byte(line), &record) != nil {
-		return false
-	}
-	switch record.Type {
-	case "assistant":
-		if text := assistantText(line); strings.TrimSpace(text) != "" {
-			sources.assistant = text
-		}
-	case "result":
-		if strings.TrimSpace(record.Result) != "" {
-			sources.result = record.Result
-		}
-	}
-	return true
 }
 
 // assistantText joins the text blocks of one encoded assistant record.
